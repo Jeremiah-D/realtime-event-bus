@@ -4240,9 +4240,10 @@ export class DurableTopicLog {
    * Returns the topics that actually dropped at least one record
    * (`kept.length < records.length`). A topic already inside every
    * bound is silently skipped — it is not listed and its file is not
-   * rewritten — and so is an empty or unknown topic. Only the root
-   * log compacts: namespace child logs keep their own live files
-   * (the bus trigger never reaches them). The keyCompaction switch
+   * rewritten — and so is an empty or unknown topic. Namespace child
+   * logs keep their own live files (the root bus trigger never
+   * reaches them — compact one with
+   * `triggerNamespaceDurableLogCompaction`, EB-577). The keyCompaction switch
    * is not a gate: without it the same count/age/byte bounds still
    * rewrite the file (`compactKeyed` just does not run). A failed
    * backend write leaves the topic unreported, so the next trigger

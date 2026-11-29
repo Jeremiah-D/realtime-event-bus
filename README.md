@@ -942,7 +942,11 @@ library.
   pipeline runs at once, so dead weight is reclaimed immediately; only
   topics that drop at least one record are reported, in-bounds topics
   are left untouched, and the trigger is audited as
-  `durable_log_compaction_triggered` (`{ topics }`). Opt-in time-based
+  `durable_log_compaction_triggered` (`{ topics }`). Namespace child
+  logs are not compacted by this trigger — compact them with
+  `triggerNamespaceDurableLogCompaction(namespace, topic?, actor?)`
+  (EB-577), audited as `durable_log_namespace_compaction_triggered`
+  (`{ namespace, topics }`). Opt-in time-based
   retention
   (`durableLogMaxAgeMs`, EB-85): records older than `now - maxAgeMs` (bus
   clock) are evicted when their topic compacts, dual-bounded with the
@@ -970,7 +974,9 @@ library.
   new bound governs from the next append-triggered compact — tightening
   does not force an immediate compact, loosening simply allows more
   capacity; to reclaim the space at once after tightening, call
-  `triggerDurableLogCompaction(topic?, actor?)` (EB-573). It fans out
+  `triggerDurableLogCompaction(topic?, actor?)` (EB-573); for a
+  namespace topic call `triggerNamespaceDurableLogCompaction(namespace,
+  topic?, actor?)` (EB-577). It fans out
   to the root log and every namespace child log
   (a namespace registered later opens with the live bound), requires a durable log (constructed with `durableLogDir` or enabled live via `setDurableLog`, EB-567; a bus without one throws `RangeError`), and is
   audited as `durable_log_max_entries_revised` (old and new bound); an
@@ -983,7 +989,9 @@ library.
   to the newest records that fit; rotation on: crossing the bound
   archives the live segment instead); call
   `triggerDurableLogCompaction(topic?, actor?)` (EB-573) to apply the new
-  bound at once. It fans out to the root log and
+  bound at once; for a namespace topic call
+  `triggerNamespaceDurableLogCompaction(namespace, topic?, actor?)`
+  (EB-577). It fans out to the root log and
   every namespace child log (a namespace registered later opens with the
   live bound), requires a durable log (constructed with `durableLogDir` or enabled live via `setDurableLog`, EB-567), and is audited as
   `durable_log_max_bytes_revised` (`{ from, to }`, `null` when unset);

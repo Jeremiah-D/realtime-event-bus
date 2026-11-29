@@ -27118,7 +27118,9 @@ export class EventBus {
    * records never age out.
    *
    * Only the root log compacts; namespace child logs keep their own
-   * live files, so the trigger skips them. The trigger is recorded
+   * live files, so the trigger skips them — compact a namespace's
+   * live files with `triggerNamespaceDurableLogCompaction` (EB-577)
+   * instead. The trigger is recorded
    * in the subscription audit log as
    * `durable_log_compaction_triggered` (with `{ topics }` in
    * `detail` — only the compacted topics, never record counts or
@@ -27348,6 +27350,102 @@ export class EventBus {
       detail: { namespace, archived: archived.length },
     });
     return { archived };
+  }
+
+  /**
+   * Triggers a durable-log compaction on demand for one namespace's
+   * child log (EB-577), the namespace twin of
+   * `triggerDurableLogCompaction` (EB-573): it rewrites the live
+   * file of one topic — or of every topic with live records in that
+   * namespace when no topic is given — at once, so an operator can
+   * reclaim dead weight (expired records, superseded keys) inside a
+   * maintenance window instead of waiting for the next append to
+   * cross twice the bound. It runs the child log's compaction
+   * directly: the same pipeline (key TTL, age retention, byte bound,
+   * keyed compaction / count slice, atomic rewrite, index rebuilds)
+   * reclaims the space synchronously, and only the live file is
+   * rewritten — archived segments are untouched, and seq-0
+   * delayed-delivery schedule records never age out. This closes
+   * the third step of the rotate → archive → compact chain inside
+   * the namespace: after `triggerNamespaceDurableLogSegmentRotation`
+   * (EB-575) seals a segment and `triggerNamespaceDurableLogArchive`
+   * (EB-576) archives it, this trigger reclaims the live file the
+   * chain then leaves alone. The topic is the concrete topic name
+   * (`<namespace>/<topic>`, the key the child log stores it under);
+   * a relative name is an unknown topic and is silently skipped.
+   *
+   * Only that namespace's child log compacts: the root log and every
+   * other namespace's child log keep their live files, so the
+   * trigger touches nothing outside the named namespace. The trigger
+   * is recorded in the subscription audit log as
+   * `durable_log_namespace_compaction_triggered` (with
+   * `{ namespace, topics }` in `detail` — only the namespace and the
+   * compacted topics, never record counts or byte totals; the
+   * reclaimed volume is read off `getStats().durableLog` before and
+   * after). A topic already inside every bound is silently skipped
+   * (not listed, not rewritten), as are an empty or unknown topic,
+   * and a second trigger right after the first reports
+   * `{ compacted: [] }`.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with
+   * `durableLogDir` nor enabled live via `setDurableLog` (EB-567) —
+   * has nothing to compact and throws `RangeError`. A namespace that
+   * was never registered throws likewise (`unknown namespace`, along
+   * `deleteNamespace`), and a namespace registered before the durable
+   * log was enabled has no child log — its topics fell back to the
+   * root log (`durableLogForTopic` `?? root`), which the root trigger
+   * already covers — so it refuses rather than compacting the root
+   * log twice. The keyCompaction switch is not a gate: a bus
+   * without it still compacts under the count/age/byte bounds.
+   *
+   * Orthogonal to EB-573 (that compacts the root log — this compacts
+   * one namespace's child log), to EB-575 (that seals the namespace
+   * segment — this rewrites the namespace live file), to EB-576
+   * (that archives the namespace's sealed segments — this compacts
+   * the live file the archive leaves alone), to EB-570 (that
+   * triggers the offload pass — this reclaims the live file the pass
+   * then leaves alone), and to EB-569 (that verifies the chain —
+   * this rewrites the live file the check then reads through the
+   * child log's own instance).
+   *
+   * Throws `RangeError` for a bad actor, for an invalid namespace
+   * prefix, for an empty topic, when the bus has no durable log
+   * (neither constructed with `durableLogDir` nor enabled live via
+   * `setDurableLog`, EB-567), when the namespace is unknown, or when
+   * the namespace has no child log.
+   */
+  triggerNamespaceDurableLogCompaction(
+    namespace: string,
+    topic?: string,
+    actor = 'system',
+  ): { compacted: string[] } {
+    assertValidActor(actor, 'triggerNamespaceDurableLogCompaction');
+    validateNamespacePrefix(namespace);
+    if (topic !== undefined && (typeof topic !== 'string' || topic.length === 0)) {
+      throw new RangeError('topic must be a non-empty string');
+    }
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'triggerNamespaceDurableLogCompaction requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (!this.namespaces.has(namespace)) {
+      throw new RangeError(`unknown namespace "${namespace}"`);
+    }
+    const child = this.namespaceLogs.get(namespace);
+    if (child === undefined) {
+      throw new RangeError(
+        `triggerNamespaceDurableLogCompaction: namespace "${namespace}" was registered before the durable log was enabled and has no child log`,
+      );
+    }
+    const compacted = child.compactNow(topic);
+    this.auditSubscription({
+      action: 'durable_log_namespace_compaction_triggered',
+      actor,
+      detail: { namespace, topics: [...compacted] },
+    });
+    return { compacted };
   }
 
   /**
