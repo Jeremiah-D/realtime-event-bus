@@ -3689,10 +3689,12 @@ export class DurableTopicLog {
    * failure (along EB-570 remote failures never throwing, and EB-572
    * rename failures never throwing). With a topic, only that topic's
    * pending segments are archived; an empty or unknown topic archives
-   * nothing and reports an empty list. Only the root log archives:
-   * namespace child logs keep their own pending segments and their own
-   * background pass (their names carry the `namespaces/` prefix and
-   * are skipped here).
+   * nothing and reports an empty list. Only the root log archives
+   * through this loop: namespace child logs keep their own pending
+   * segments and their own background pass (their names carry the
+   * `namespaces/` prefix and are skipped here) — archive them with
+   * `triggerNamespaceDurableLogArchive` (EB-576), which calls this
+   * same loop on the child log directly.
    *
    * A failure to list the backend archives nothing and reports an
    * empty list, like the background pass. The trigger itself pays the

@@ -1168,7 +1168,12 @@ library.
   topic?, actor?)` (EB-575), audited as
   `durable_log_namespace_segment_rotation_triggered` (`{ namespace,
   topics }` — only the namespace and the rotated topics, never segment
-  names or seqs); audited as
+  names or seqs); and namespace child logs are not archived by this
+  trigger either — archive them with
+  `triggerNamespaceDurableLogArchive(namespace, topic?, actor?)`
+  (EB-576), audited as `durable_log_namespace_archive_triggered`
+  (`{ namespace, archived }` — only the namespace and the count, never
+  segment names or seqs); audited as
   `durable_log_segment_rotation_triggered` (`{ topics }` — only the
   rotated topics, never segment names or seqs). Segment checksums (EB-94):
   every archived segment gets a `<name>.sha256` sidecar (SHA-256 of the

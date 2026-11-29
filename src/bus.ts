@@ -27183,7 +27183,9 @@ export class EventBus {
    *
    * Only the root log archives; namespace child logs keep their own
    * pending segments and their own background pass, so the trigger
-   * skips them. The trigger is recorded in the subscription audit log
+   * skips them — archive a namespace's segments with
+   * `triggerNamespaceDurableLogArchive` (EB-576) instead. The trigger
+   * is recorded in the subscription audit log
    * as `durable_log_archive_triggered` (with `{ archived }` in
    * `detail` — only the count, never segment names or seqs). The
    * returned `{ archived }` lists the segment paths actually archived.
@@ -27238,6 +27240,112 @@ export class EventBus {
       action: 'durable_log_archive_triggered',
       actor,
       detail: { archived: archived.length },
+    });
+    return { archived };
+  }
+
+  /**
+   * Triggers a durable-log archive pass on demand for one namespace's
+   * child log (EB-576), the namespace twin of
+   * `triggerDurableLogArchive` (EB-574): it gzips and indexes every
+   * pending segment (`*.jsonl.tmp`) of one topic — or of every topic
+   * with pending segments in that namespace when no topic is given —
+   * at once, so an operator can confirm a namespaced topic's sealed
+   * segments are archived (gzip + sidecar + index + chain manifest)
+   * inside a maintenance window instead of waiting for the next
+   * background archive tick. It runs the child log's archive loop
+   * directly: the same `archiveOne` per segment, the same crash-safe
+   * ordering — and it never offloads, so the remote push stays with
+   * `triggerDurableLogOffload` (EB-570). This closes the middle step
+   * of the rotate → archive → offload chain inside the namespace:
+   * after `triggerNamespaceDurableLogSegmentRotation` (EB-575) seals
+   * a segment, this trigger archives it — the whole chain runs
+   * synchronously with no timer wait, and each step is audited once.
+   * The topic is the concrete topic name (`<namespace>/<topic>`,
+   * the key the child log stores it under); a relative name is an
+   * unknown topic and is silently skipped.
+   *
+   * Only that namespace's child log archives: the root log and every
+   * other namespace's child log keep their pending segments, so the
+   * trigger touches nothing outside the named namespace. The trigger
+   * is recorded in the subscription audit log as
+   * `durable_log_namespace_archive_triggered` (with
+   * `{ namespace, archived }` in `detail` — only the namespace and
+   * the count, never segment names or seqs). The returned
+   * `{ archived }` lists the segment paths actually archived. An
+   * empty or unknown topic is silently skipped (it archives nothing),
+   * and a second trigger right after the first reports
+   * `{ archived: [] }`.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with
+   * `durableLogDir` nor enabled live via `setDurableLog` (EB-567) —
+   * has nothing to archive and throws `RangeError`. A namespace that
+   * was never registered throws likewise (`unknown namespace`, along
+   * `deleteNamespace`), and a namespace registered before the durable
+   * log was enabled has no child log — its topics fell back to the
+   * root log (`durableLogForTopic` `?? root`), which the root trigger
+   * already covers — so it refuses rather than archiving the root log
+   * twice. A child log without segment rotation configured refuses
+   * likewise: without rotation no segment is ever sealed, so there
+   * is never a pending segment to archive — enable rotation live with
+   * `setDurableLogSegmentRotation` (EB-566) first — the enable fans
+   * out to the child logs, so a namespace registered before the
+   * enable gains rotation with it. The trigger never throws for a
+   * failed archive — the segment stays pending and the next trigger
+   * or background pass retries it — but the caller pays the gzip cost
+   * synchronously: on a large segment that is observable, and only
+   * the triggering call waits, never the publish path.
+   *
+   * Orthogonal to EB-574 (that archives the root log — this archives
+   * one namespace's child log), to EB-575 (that seals the namespace
+   * segment — this archives the sealed segment), to EB-570 (that
+   * triggers the offload pass — this archives what the pass then
+   * uploads), to EB-569 (that verifies the chain — this writes the
+   * chain link the check then reads), and to EB-94 (that verifies the
+   * sidecar — this writes the sidecar the check then reads).
+   *
+   * Throws `RangeError` for a bad actor, for an invalid namespace
+   * prefix, for an empty topic, when the bus has no durable log
+   * (neither constructed with `durableLogDir` nor enabled live via
+   * `setDurableLog`, EB-567), when the namespace is unknown, when
+   * the namespace has no child log, or when the child log has no
+   * segment rotation configured.
+   */
+  triggerNamespaceDurableLogArchive(
+    namespace: string,
+    topic?: string,
+    actor = 'system',
+  ): { archived: string[] } {
+    assertValidActor(actor, 'triggerNamespaceDurableLogArchive');
+    validateNamespacePrefix(namespace);
+    if (topic !== undefined && (typeof topic !== 'string' || topic.length === 0)) {
+      throw new RangeError('topic must be a non-empty string');
+    }
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'triggerNamespaceDurableLogArchive requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (!this.namespaces.has(namespace)) {
+      throw new RangeError(`unknown namespace "${namespace}"`);
+    }
+    const child = this.namespaceLogs.get(namespace);
+    if (child === undefined) {
+      throw new RangeError(
+        `triggerNamespaceDurableLogArchive: namespace "${namespace}" was registered before the durable log was enabled and has no child log`,
+      );
+    }
+    if (child.currentSegmentRotation() === undefined) {
+      throw new RangeError(
+        'triggerNamespaceDurableLogArchive requires EventBusOptions.durableLogSegmentRotation to be set: enable rotation live with setDurableLogSegmentRotation',
+      );
+    }
+    const archived = child.archivePendingSegmentsNow(topic);
+    this.auditSubscription({
+      action: 'durable_log_namespace_archive_triggered',
+      actor,
+      detail: { namespace, archived: archived.length },
     });
     return { archived };
   }
