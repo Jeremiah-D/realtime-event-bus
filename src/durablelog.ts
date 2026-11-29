@@ -6177,7 +6177,9 @@ export class DurableTopicLog {
    * - the rogue scan enumerates `backend.list()`, skipping the reserved
    *   `namespaces/` prefix — namespace child logs keep their own chains
    *   and are verified through their own instances, never through the
-   *   root report.
+   *   root report — call
+   *   `EventBus.verifyNamespaceDurableLogSegmentChain(namespace)` (EB-578)
+   *   to verify one through the bus.
    * The live (unsealed) segment is not chained and is never counted; a
    * purged topic drops its chain entries with it. A manifest line
    * deleted on disk is invisible here by design — the in-memory chain

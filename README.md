@@ -1224,8 +1224,10 @@ library.
   manifest — no stop, no race with the archive pass (and S3-backed logs
   verify through their own backend, where append is read-modify-write);
   the live unsealed segment is never counted, namespace child logs keep
-  their own chains and are not in the root report, and a bus without a
-  durable log reports an empty chain. A damaged segment is still isolated
+  their own chains and are not in the root report — verify one
+  namespace's chain with
+  `EventBus.verifyNamespaceDurableLogSegmentChain(namespace)` (EB-578) —
+  and a bus without a durable log reports an empty chain. A damaged segment is still isolated
   in-process per the EB-94 convention (skipped, counted, audited);
   offline, the chain keeps naming its original digest, so verify reports
   the tamper instead of silently dropping the link. Rotation and

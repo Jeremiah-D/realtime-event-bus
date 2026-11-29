@@ -70188,14 +70188,58 @@ export class EventBus {
    * manifest re-read, no race with the archive pass, and S3-backed
    * logs verify through their own backend. The live (unsealed)
    * segment is not chained and is never counted; namespace child logs
-   * keep their own chains and are not in this report. Read-only and
-   * unaudited, like `verifyPublishAuditChain`.
+   * keep their own chains and are not in this report — verify one
+   * namespace's chain with `verifyNamespaceDurableLogSegmentChain(namespace)`
+   * (EB-578). Read-only and unaudited, like `verifyPublishAuditChain`.
    *
    * Returns `{ ok: true, segments: 0, issues: [] }` when the bus has
    * no durable log — there is nothing to verify.
    */
   verifyDurableLogSegmentChain(): SegmentChainReport {
     return this.durableLog?.verifySegmentChainLive() ?? { ok: true, segments: 0, issues: [] };
+  }
+
+  /**
+   * Verifies one namespace child log's archived-segment hash chain
+   * (EB-578), the namespace twin of `verifyDurableLogSegmentChain`
+   * (EB-569): the same five issue kinds — `link` / `hash` / `missing` /
+   * `rogue` / `unreadable` — read from that child log's own in-memory
+   * chain view, so the bus keeps running: no stop, no manifest re-read,
+   * no race with the archive pass. Only the named namespace's child log
+   * is verified; the root log and every other namespace's child log are
+   * not in this report. The live (unsealed) segment is not chained and
+   * is never counted. Read-only and unaudited, like
+   * `verifyPublishAuditChain` — this reports damage, it never repairs
+   * the chain.
+   *
+   * Returns `{ ok: true, segments: 0, issues: [] }` when the bus has no
+   * durable log — there is nothing to verify.
+   *
+   * Fail-closed: an invalid namespace prefix throws `RangeError`, an
+   * unregistered namespace throws likewise (`unknown namespace`, along
+   * `deleteNamespace`), and a namespace registered before the durable
+   * log was enabled has no child log — its topics fell back to the root
+   * log (`durableLogForTopic` `?? root`), which the root verify already
+   * covers — so it refuses rather than verifying the root log twice.
+   * Chain verification needs no rotation / archive / compaction /
+   * offload configuration: chain entries grow with archiving, and a
+   * child log with no sealed segments reports an empty chain.
+   */
+  verifyNamespaceDurableLogSegmentChain(namespace: string): SegmentChainReport {
+    validateNamespacePrefix(namespace);
+    if (this.durableLog == null) {
+      return { ok: true, segments: 0, issues: [] };
+    }
+    if (!this.namespaces.has(namespace)) {
+      throw new RangeError(`unknown namespace "${namespace}"`);
+    }
+    const child = this.namespaceLogs.get(namespace);
+    if (child === undefined) {
+      throw new RangeError(
+        `verifyNamespaceDurableLogSegmentChain: namespace "${namespace}" was registered before the durable log was enabled and has no child log`,
+      );
+    }
+    return child.verifySegmentChainLive();
   }
 
   /**
