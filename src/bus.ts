@@ -5801,8 +5801,10 @@ export interface EventBusOptions {
    * Retune the cache bounds live with
    * `setDurableLogReadbackCache(patch, actor?)` (EB-361); only a bus
    * with offload can be revised — enable it live with
-   * `setDurableLogSegmentOffload(opts, actor?)` (EB-571). Namespace child logs do not offload: their archived
-   * segments stay local, so the revision skips them.
+   * `setDurableLogSegmentOffload(opts, actor?)` (EB-571). Namespace
+   * child logs offload too once the install fans out to them (EB-579):
+   * each child uploads under its own namespace prefix, and the
+   * revision follows to every child log with offload installed.
    */
   durableLogSegmentOffload?: SegmentOffloadOptions;
   /**
@@ -20198,7 +20200,8 @@ export class EventBus {
         segmentRotation: options.durableLogSegmentRotation,
         // EB-361: S3 offload of sealed segments (requires
         // `durableLogSegmentRotation` — enforced by
-        // `DurableTopicLog.open`); namespace child logs do not offload.
+        // `DurableTopicLog.open`); namespace child logs offload under
+        // their own prefix once the install fans out to them (EB-579).
         segmentOffload: options.durableLogSegmentOffload,
         encryptor: options.durableLogEncryptor,
         // The publish-dedup journal's size guard tracks the publish-side
@@ -26246,9 +26249,10 @@ export class EventBus {
    * later readbacks download from the remote every time); a single
    * segment larger than the byte bound is never cached.
    *
-   * The change applies to the root log; namespace child logs do not
-   * offload, so the revision skips them (a namespace registered later
-   * likewise opens without offload). It is recorded in the
+   * The change applies to the root log and to every namespace child
+   * log with offload installed (EB-579 — a child log without offload
+   * has nothing to retune; a namespace registered later opens its
+   * child log with the live offload already installed). It is recorded in the
    * subscription audit log as `durable_log_readback_cache_revised`
    * (with the previous and new bounds in `detail`), so cache-policy
    * changes stay attributable. The live bounds are visible in
@@ -26312,7 +26316,8 @@ export class EventBus {
     // anything, so an illegal value leaves every live bound untouched.
     log.retuneReadbackCache(patch);
     for (const child of this.namespaceLogs.values()) {
-      // Namespace child logs do not offload — skip them.
+      // EB-579: a namespace child log with offload installed follows
+      // the revision; one without offload has nothing to retune.
       if (child.currentReadbackCacheLimits() !== undefined) {
         child.retuneReadbackCache(patch);
       }
@@ -26348,9 +26353,10 @@ export class EventBus {
    * manifest confirms them remote — reads fall back to remote
    * readback); `Infinity` restores full retention.
    *
-   * The change applies to the root log; namespace child logs do not
-   * offload, so the revision skips them (a namespace registered later
-   * likewise opens without offload). It is recorded in the
+   * The change applies to the root log and to every namespace child
+   * log with offload installed (EB-579 — a child log without offload
+   * has nothing to retune; a namespace registered later opens its
+   * child log with the live offload already installed). It is recorded in the
    * subscription audit log as
    * `durable_log_retain_local_segments_revised` (with the previous and
    * new counts in `detail`; `Infinity` is recorded as `null`, since
@@ -26407,7 +26413,8 @@ export class EventBus {
     // an illegal value leaves the live count untouched.
     log.retuneRetainLocalSegments(retainLocalSegments);
     for (const child of this.namespaceLogs.values()) {
-      // Namespace child logs do not offload — skip them.
+      // EB-579: a namespace child log with offload installed follows
+      // the revision; one without offload has nothing to retune.
       if (child.currentRetainLocalSegments() !== undefined) {
         child.retuneRetainLocalSegments(retainLocalSegments);
       }
@@ -26750,6 +26757,34 @@ export class EventBus {
   }
 
   /**
+   * The offload options a namespace child log opens with (EB-579):
+   * the bus's live offload configuration — the same S3 client, key
+   * prefix, retain count, and readback-cache bounds the root log
+   * installed or was constructed with — under the namespace's own
+   * prefix. `undefined` when the bus has no offload installed (a
+   * child log then opens without offload, as before). The caller's
+   * `opts.namespace`, when the root log carries one, belongs to the
+   * root log's key space alone and is always replaced by the child's
+   * own prefix here: two logs sharing one key space would overwrite
+   * each other's remote manifest. The client is read from the live
+   * bus cell (`durableLogOffloadClient`), so a namespace registered
+   * after a client swap (EB-399) opens with the current client.
+   */
+  private segmentOffloadForNamespace(prefix: string): SegmentOffloadOptions | undefined {
+    const installed = this.durableLog?.currentSegmentOffload();
+    const s3 = this.durableLogOffloadClient;
+    if (installed === undefined || s3 === undefined) return undefined;
+    return {
+      s3,
+      keyPrefix: installed.keyPrefix,
+      namespace: prefix,
+      retainLocalSegments: installed.retainLocalSegments,
+      readbackCacheMaxSegments: installed.readbackCacheMaxSegments,
+      readbackCacheMaxBytes: installed.readbackCacheMaxBytes,
+    };
+  }
+
+  /**
    * Installs durable-log S3 segment offload live (EB-571) on a bus
    * constructed with a durable log but no offload:
    * `setDurableLogSegmentOffload(opts, actor?)` installs the upload
@@ -26776,9 +26811,16 @@ export class EventBus {
    * `setDurableLogReadbackCache` (EB-361),
    * `setDurableLogRetainLocalSegments` (EB-362), and
    * `setDurableLogSegmentOffloadClient` (EB-399) all work from the
-   * install onward. Only the root log offloads; namespace child logs
-   * do not offload, so the install skips them (a namespace registered
-   * later likewise opens without offload). A dry-run client
+   * install onward. The install fans out to every namespace child log
+   * (EB-579): each child installs the same client, key prefix, retain
+   * count, and readback-cache bounds under its own namespace prefix,
+   * so a namespaced topic's sealed segments upload under
+   * `<keyPrefix>/<namespace>/` with their own remote manifest instead
+   * of staying local forever — the namespace prefix is a correctness
+   * requirement, not decoration: two logs sharing one manifest key
+   * would overwrite each other's remote manifest. A namespace
+   * registered later opens its child log with the offload already
+   * installed (see `createNamespace`). A dry-run client
    * (`DryRunS3Client`) only rehearses: the pass records intended keys
    * and never uploads, writes a manifest, or trims local segments —
    * swapping back to a real client resumes real uploads.
@@ -26795,12 +26837,23 @@ export class EventBus {
    * so a value that could not be set at construction cannot be
    * installed later either — and a failed call changes nothing at
    * all: the bus stays unconfigured, so a later valid call still
-   * enables it. `null` is a silent no-op with no audit (along
+   * enables it. The child logs are pre-checked before the root log
+   * installs (EB-579): a child that would refuse — no rotation, or
+   * an illegal option under its own namespace — refuses before the
+   * root log moves, so a failed call can never leave the bus
+   * half-installed. A namespace registered before the durable log was
+   * enabled has no child log; it is silently skipped, not refused —
+   * its topics already fall back to the root log, which the install
+   * covers. `null` is a silent no-op with no audit (along
    * EB-540 / EB-559), and the null branch sits before the
    * already-enabled gate. Audited as
    * `durable_log_segment_offload_enabled` (`{ keyPrefix, namespace,
    * retainLocalSegments, readbackCacheMaxSegments,
-   * readbackCacheMaxBytes, isDryRun, old*: null }` — `Infinity` is
+   * readbackCacheMaxBytes, isDryRun, namespaces, old*: null }` —
+   * `namespaces` lists the child-log prefixes the install fanned out
+   * to (`[]` when the bus has no namespace child logs — a namespace
+   * registered before the durable log was enabled, which has no child
+   * log, is not listed); `Infinity` is
    * recorded as `null`, since JSON has no `Infinity`; the S3 client
    * itself is never recorded, only its dry-run brand). The enable is
    * live-only: a restart restores the unconfigured state.
@@ -26850,7 +26903,29 @@ export class EventBus {
     // The log reuses the construction-time rule
     // (`resolveSegmentOffloadOptions`) — rotation included, so a bus
     // without rotation refuses here until EB-566 installs it.
+    // EB-579: pre-check every namespace child log first — a child
+    // that would refuse (no rotation, or an illegal option under its
+    // own namespace) must refuse before the root log installs, or
+    // the bus would be left half-installed. A namespace registered
+    // before the durable log was enabled has no child log and is
+    // silently skipped: its topics already fall back to the root
+    // log, which the install covers.
+    for (const [prefix, child] of this.namespaceLogs) {
+      child.assertSegmentOffloadInstallable({ ...opts, namespace: prefix });
+    }
     log.installSegmentOffload(opts);
+    // EB-579: fan the install out to every namespace child log — the
+    // same client, key prefix, retain count, and readback-cache
+    // bounds, each under its own namespace prefix (the caller's
+    // `opts.namespace` belongs to the root log's key space alone;
+    // two child logs sharing one key space would overwrite each
+    // other's remote manifest). The pre-check above makes this loop
+    // unable to fail: every child already proved installable.
+    const namespaces: string[] = [];
+    for (const [prefix, child] of this.namespaceLogs) {
+      child.installSegmentOffload({ ...opts, namespace: prefix });
+      namespaces.push(prefix);
+    }
     // Remember the installed client so a same-client revision is a
     // no-op (along the construction-time wiring, bus.ts:20229).
     this.durableLogOffloadClient = opts.s3;
@@ -26868,6 +26943,7 @@ export class EventBus {
         readbackCacheMaxSegments: installed.readbackCacheMaxSegments,
         readbackCacheMaxBytes: installed.readbackCacheMaxBytes,
         isDryRun: installed.isDryRun ?? null,
+        namespaces,
         oldKeyPrefix: null,
         oldNamespace: null,
         oldRetainLocalSegments: null,
@@ -26899,8 +26975,9 @@ export class EventBus {
    * `setDurableLogSegmentOffloadClient` (EB-399) is walked at once
    * instead of from the next automatic pass.
    *
-   * Only the root log offloads; namespace child logs do not offload, so
-   * the trigger skips them. The pass is recorded in the subscription
+   * The trigger walks only the root log; namespace child logs offload
+   * on their own background passes (EB-579), so the trigger skips them.
+   * The pass is recorded in the subscription
    * audit log as `durable_log_offload_triggered` (with `{ uploaded,
    * failed }` in `detail` — the keys are never recorded, since a key
    * names a remote object). The pass itself is unchanged: segments the
@@ -36531,6 +36608,13 @@ export class EventBus {
         keyCompaction: this.durableLogKeyCompaction,
         segmentRotation: this.durableLogSegmentRotation,
         encryptor: this.durableLogEncryptor,
+        // EB-579: a namespace registered after offload was installed
+        // (live via `setDurableLogSegmentOffload`, or at construction
+        // via `durableLogSegmentOffload`) opens its child log with
+        // the offload already installed, under its own namespace
+        // prefix — like every other durable-log option. A bus with
+        // no offload opens the child log without it, as before.
+        segmentOffload: this.segmentOffloadForNamespace(prefix),
         // EB-94: namespace child logs report checksum failures to the
         // same audit trail as the root log. EB-436: the same shared
         // fan-out — a revision governs the child log's next failure too.

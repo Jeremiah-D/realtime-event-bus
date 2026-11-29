@@ -12,7 +12,8 @@
  * disables the cache entirely (the prune empties it, later readbacks
  * download from the remote every time); a single segment larger than
  * the byte bound is never cached. The revision applies to the root
- * log and skips namespace child logs, which do not offload. A bus
+ * log and to every namespace child log with offload installed (EB-579 —
+ * a child log without offload has nothing to retune). A bus
  * without `durableLogDir`, or constructed without
  * `durableLogSegmentOffload`, refuses fail-closed (offload cannot be
  * enabled after the fact); illegal values fail closed with the live
@@ -443,24 +444,36 @@ test('setDurableLogReadbackCache: an illegal bound leaves live bounds and audit 
   bus.close();
 });
 
-test('setDurableLogReadbackCache skips namespace child logs, which do not offload', () => {
+test('setDurableLogReadbackCache follows namespace child logs with offload installed (EB-579)', () => {
   const mem = new CountingMemoryS3();
   const bus = offloadBus(mem);
   bus.createNamespace('t1');
   const child = (bus as unknown as { namespaceLogs: Map<string, DurableTopicLog> }).namespaceLogs.get(
     't1',
   )!;
-  assert.equal(child.currentReadbackCacheLimits(), undefined);
+  // A namespace registered on a bus constructed with offload opens its
+  // child log with offload already installed (EB-579).
+  assert.deepEqual(child.currentReadbackCacheLimits(), {
+    readbackCacheMaxSegments: DEFAULT_SEGMENTS,
+    readbackCacheMaxBytes: DEFAULT_BYTES,
+  });
   bus.setDurableLogReadbackCache({ readbackCacheMaxSegments: 2, readbackCacheMaxBytes: 4096 });
   assert.deepEqual(liveLimits(bus), { readbackCacheMaxSegments: 2, readbackCacheMaxBytes: 4096 });
-  assert.equal(child.currentReadbackCacheLimits(), undefined);
+  assert.deepEqual(child.currentReadbackCacheLimits(), {
+    readbackCacheMaxSegments: 2,
+    readbackCacheMaxBytes: 4096,
+  });
   assert.equal(audit(bus).length, 1);
-  // A namespace registered after the revision likewise opens without offload.
+  // A namespace registered after the revision likewise opens with the
+  // live offload — including the revised bounds.
   bus.createNamespace('t2');
   const later = (bus as unknown as { namespaceLogs: Map<string, DurableTopicLog> }).namespaceLogs.get(
     't2',
   )!;
-  assert.equal(later.currentReadbackCacheLimits(), undefined);
+  assert.deepEqual(later.currentReadbackCacheLimits(), {
+    readbackCacheMaxSegments: 2,
+    readbackCacheMaxBytes: 4096,
+  });
   bus.close();
 });
 

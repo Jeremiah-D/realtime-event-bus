@@ -1283,8 +1283,10 @@ library.
   namespace?, retainLocalSegments? }` on `DurableTopicLog.open` (the log
   layer) or `durableLogSegmentOffload` on `new EventBus({ durableLogDir,
   durableLogSegmentRotation, durableLogSegmentOffload })` (EB-361, the
-  bus level — the root log offloads; namespace child logs do not offload
-  and pass their prefix as `namespace` explicitly when opened directly).
+  bus level — the root log offloads, and the install fans out to
+  namespace child logs (EB-579), each under its own `namespace`
+  prefix; a child log opened directly passes its prefix as
+  `namespace` explicitly).
   Every archived segment is uploaded
   under a deterministic key
   `<keyPrefix>/[<namespace>/]<urlencoded-topic>.seg-<seqStart>-<seqEnd>.jsonl.gz`
@@ -1315,7 +1317,7 @@ library.
   cached, and `purgeTopic` evicts the topic from the cache. Retune the cache bounds live
   with `setDurableLogReadbackCache(patch, actor?)` (EB-361): a partial revision — only the
   fields provided move; tightening prunes the cache to the new bounds at once
-  (least-recently-used first), loosening governs from the next insert; it requires a durable log (constructed with `durableLogDir` or enabled live via `setDurableLog`, EB-567) and a bus with `durableLogSegmentOffload` (constructed with it or enabled live via `setDurableLogSegmentOffload`, EB-571), skips namespace child logs (they do not offload), and is audited
+  (least-recently-used first), loosening governs from the next insert; it requires a durable log (constructed with `durableLogDir` or enabled live via `setDurableLog`, EB-567) and a bus with `durableLogSegmentOffload` (constructed with it or enabled live via `setDurableLogSegmentOffload`, EB-571), follows to every namespace child log with offload installed (EB-579), and is audited
   as `durable_log_readback_cache_revised` (old and new bounds); an identical revision is a
   no-op with no audit, and the live bounds are visible in
   `getStats().durableLog.readbackCacheMaxSegments` / `readbackCacheMaxBytes`. Retune the local
@@ -1323,7 +1325,7 @@ library.
   deletes local copies beyond the new bound at once (least-recently-used first, only segments
   the manifest confirms as remote), loosening governs from the next offload pass; `0` keeps
   nothing local and `Infinity` restores full retention; same gates (requires a durable log — constructed with `durableLogDir` or enabled live via `setDurableLog`, EB-567 —
-  and a bus with `durableLogSegmentOffload`, constructed with it or enabled live via `setDurableLogSegmentOffload`, EB-571, skips namespace child logs) and the
+  and a bus with `durableLogSegmentOffload`, constructed with it or enabled live via `setDurableLogSegmentOffload`, EB-571, follows to every namespace child log with offload installed, EB-579) and the
   same no-op rule, audited as `durable_log_retain_local_segments_revised` (`Infinity` recorded
   as `null`), live value in `getStats().durableLog.retainLocalSegments`. Replace the offload client
   live with `setDurableLogSegmentOffloadClient(s3, actor?)` (EB-399):
@@ -1361,7 +1363,9 @@ library.
   bus all refuse with `RangeError`; `null` is a silent no-op with no
   audit; audited as `durable_log_segment_offload_enabled` (the resolved
   key prefix, namespace, retain count, readback-cache bounds, and
-  dry-run brand — `Infinity` recorded as `null`, the S3 client itself
+  dry-run brand, plus `namespaces` — the child-log prefixes the
+  install fanned out to, `[]` when the bus has none — `Infinity`
+  recorded as `null`, the S3 client itself
   never recorded), live-only (a restart restores the unconfigured
   state). Trigger an offload pass on
   demand with `triggerDurableLogOffload(actor?)` (EB-570): it runs the

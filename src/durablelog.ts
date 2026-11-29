@@ -2485,15 +2485,35 @@ export class DurableTopicLog {
    * rehearses (along EB-570): the pass records intended keys and
    * never uploads, writes a manifest, or trims local segments.
    */
-  installSegmentOffload(opts: SegmentOffloadOptions): void {
+  /**
+   * Validates that S3 segment offload could be installed on this log
+   * right now, without installing anything (EB-579): throws
+   * `RangeError` when offload is already configured (install-only,
+   * never replaced) or for an illegal option / a log without segment
+   * rotation (the same construction-time rule
+   * `resolveSegmentOffloadOptions` that `installSegmentOffload`
+   * applies). The bus calls this on every namespace child log before
+   * installing offload on the root log, so a child that would refuse
+   * is caught before anything is installed — otherwise the root log
+   * would be left installed while a child refused, a half-installed
+   * bus. A passing check cannot go stale before the install that
+   * follows it: the two run back to back with nothing in between
+   * that could move a log's rotation or offload state.
+   */
+  assertSegmentOffloadInstallable(opts: SegmentOffloadOptions): void {
     if (this.offload !== undefined) {
       throw new RangeError(
         'DurableTopicLog.installSegmentOffload: segmentOffload is already configured',
       );
     }
+    resolveSegmentOffloadOptions(opts, this.segmentRotation);
+  }
+
+  installSegmentOffload(opts: SegmentOffloadOptions): void {
     // Validate first: a rejected option leaves the log unconfigured.
     // `resolveSegmentOffloadOptions` refuses a log without rotation
     // (`segmentOffload requires segmentRotation`).
+    this.assertSegmentOffloadInstallable(opts);
     const resolved = resolveSegmentOffloadOptions(opts, this.segmentRotation);
     this.offload = resolved as ResolvedSegmentOffload;
     // Arm the background pass at once, along `open`: segments sealed

@@ -14,8 +14,10 @@
  * before the install upload on the next pass, and it opens the three
  * offload gates at once (`setDurableLogReadbackCache` EB-361,
  * `setDurableLogRetainLocalSegments` EB-362,
- * `setDurableLogSegmentOffloadClient` EB-399). Only the root log
- * offloads. A bus with no durable log, a bus that already has offload
+ * `setDurableLogSegmentOffloadClient` EB-399). The install fans out
+ * to namespace child logs (EB-579), each under its own namespace
+ * prefix — `detail.namespaces` lists the fanned-out prefixes. A bus
+ * with no durable log, a bus that already has offload
  * (install-only, never replaced), and a closed bus all refuse with
  * `RangeError`; `null` is a silent no-op with no audit. Audited as
  * `durable_log_segment_offload_enabled` (the resolved key prefix,
@@ -167,6 +169,7 @@ test('install enables offload and opens the three gates; audit records the resol
     readbackCacheMaxSegments: 4,
     readbackCacheMaxBytes: 1024,
     isDryRun: null,
+    namespaces: [],
     oldKeyPrefix: null,
     oldNamespace: null,
     oldRetainLocalSegments: null,

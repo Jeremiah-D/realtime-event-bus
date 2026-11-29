@@ -7,8 +7,9 @@
  * (least-recently-used first, only segments the remote manifest confirms
  * as uploaded); loosening governs from the next offload pass. A count of 0
  * keeps nothing local; `Infinity` restores full retention (the construction
- * default). The revision applies to the root log and skips namespace child
- * logs, which do not offload. A bus without `durableLogDir`, or constructed
+ * default). The revision applies to the root log and to every namespace
+ * child log with offload installed (EB-579 — a child log without offload
+ * has nothing to retune). A bus without `durableLogDir`, or constructed
  * without `durableLogSegmentOffload`, refuses fail-closed (offload cannot be
  * enabled after the fact); illegal values fail closed with the live count
  * untouched; an identical revision is a no-op with no audit. Audited as
@@ -402,24 +403,27 @@ test('setDurableLogRetainLocalSegments: audit detail is exact with null for Infi
   bus.close();
 });
 
-test('setDurableLogRetainLocalSegments skips namespace child logs, which do not offload', () => {
+test('setDurableLogRetainLocalSegments follows namespace child logs with offload installed (EB-579)', () => {
   const mem = new CountingMemoryS3();
   const bus = offloadBus(mem);
   bus.createNamespace('t1');
   const child = (bus as unknown as { namespaceLogs: Map<string, DurableTopicLog> }).namespaceLogs.get(
     't1',
   )!;
-  assert.equal(child.currentRetainLocalSegments(), undefined);
+  // A namespace registered on a bus constructed with offload opens its
+  // child log with offload already installed (EB-579).
+  assert.equal(child.currentRetainLocalSegments(), Infinity);
   bus.setDurableLogRetainLocalSegments(2);
   assert.equal(liveRetain(bus), 2);
-  assert.equal(child.currentRetainLocalSegments(), undefined);
+  assert.equal(child.currentRetainLocalSegments(), 2);
   assert.equal(audit(bus).length, 1);
-  // A namespace registered after the revision likewise opens without offload.
+  // A namespace registered after the revision likewise opens with the
+  // live offload — including the revised retain count.
   bus.createNamespace('t2');
   const later = (bus as unknown as { namespaceLogs: Map<string, DurableTopicLog> }).namespaceLogs.get(
     't2',
   )!;
-  assert.equal(later.currentRetainLocalSegments(), undefined);
+  assert.equal(later.currentRetainLocalSegments(), 2);
   bus.close();
 });
 

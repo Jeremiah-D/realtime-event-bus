@@ -7,7 +7,9 @@
  * maintenance window instead of waiting for the next rotation or
  * archive sweep, and a client swapped in by
  * `setDurableLogSegmentOffloadClient` (EB-399) is walked at once
- * instead of from the next automatic pass. Only the root log offloads.
+ * instead of from the next automatic pass. The trigger walks only the
+ * root log; namespace child logs offload on their own background
+ * passes (EB-579), so the trigger skips them.
  * The pass is audited as `durable_log_offload_triggered`
  * (`{ uploaded, failed }` — the keys are never recorded, since a key
  * names a remote object). A bus with no durable log refuses
