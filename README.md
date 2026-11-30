@@ -1400,6 +1400,13 @@ library.
   `triggerNamespaceDurableLogOffload(namespace, actor?)` (EB-581),
   audited as `durable_log_namespace_offload_triggered`
   (`{ namespace, uploaded, failed }` — the keys are never recorded).
+  Push every namespace's sealed segments at once with
+  `triggerAllNamespacesDurableLogOffload(actor?)` (EB-583), audited as
+  `durable_log_all_namespaces_offload_triggered`
+  (`{ uploaded, failed, namespaces }` — the namespaces carry only
+  prefixes and counts, the keys are never recorded); a namespace
+  registered before the durable log was enabled has no child log and
+  is skipped, its topics falling back to the root log.
   Flip keyed compaction live
   with `setDurableLogKeyCompaction(enabled, actor?)` (EB-364): enabling switches the read view to
   latest-per-key at once (superseded records stop replaying even before the file is rewritten) and
