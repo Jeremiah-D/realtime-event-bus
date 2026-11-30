@@ -1386,6 +1386,19 @@ library.
   install fanned out to, `[]` when the bus has none — `Infinity`
   recorded as `null`, the S3 client itself
   never recorded), live-only (a restart restores the unconfigured
+  state). Disable offload live with
+  `disableDurableLogSegmentOffload(actor?)` (EB-585): it stops the
+  upload channel on the root log and every namespace child log with
+  offload installed, so a compromised bucket, runaway storage cost,
+  or expired credential can be contained without restarting the bus;
+  already-uploaded segments stay remote and still read back, local
+  segments and the remote manifest are left untouched, the
+  install-once gate clears so `setDurableLogSegmentOffload` can
+  re-enable it, and a repeat disable is a silent no-op; audited as
+  `durable_log_segment_offload_disabled` (`{ namespaces }` — only the
+  child-log prefixes, never a key, an endpoint, or a credential), a
+  bus whose offload was never enabled refuses with `RangeError`, and
+  the disable is live-only (a restart restores the install-time
   state). Trigger an offload pass on
   demand with `triggerDurableLogOffload(actor?)` (EB-570): it runs the
   root log's offload pass synchronously and returns `{ uploaded, failed,

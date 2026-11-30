@@ -2041,6 +2041,16 @@ export class DurableTopicLog {
    * `segmentRotation` (EB-566).
    */
   private offload?: ResolvedSegmentOffload;
+  /**
+   * EB-585: the resolved S3 offload the log last ran with, kept after
+   * `uninstallSegmentOffload` so locally-trimmed segments already
+   * uploaded can still be read back from the remote — the live
+   * `offload` is what the upload pass and the install gate read, while
+   * replay reads this one. `undefined` when offload was never
+   * installed on this log, which is also how a never-installed log is
+   * told apart from a disabled one.
+   */
+  private readbackOffload?: ResolvedSegmentOffload;
   /** EB-163: archived segments successfully uploaded to the remote. */
   private offloadUploaded = 0;
   /** EB-163: offload attempts that failed (upload or manifest write). */
@@ -2089,6 +2099,10 @@ export class DurableTopicLog {
     // EB-163: offload needs the resolved rotation — only sealed
     // segments are ever offloaded.
     this.offload = resolveSegmentOffloadOptions(segmentOffload, this.segmentRotation);
+    // EB-585: replay reads the last installed offload even after a
+    // live disable, so the readback config tracks the live one from
+    // construction onward.
+    this.readbackOffload = this.offload;
     // EB-96: every object the log keeps goes through the backend. The
     // default is the local filesystem rooted at `dir` — the exact
     // on-disk layout the log always used — so existing directories keep
@@ -2525,9 +2539,61 @@ export class DurableTopicLog {
     this.assertSegmentOffloadInstallable(opts);
     const resolved = resolveSegmentOffloadOptions(opts, this.segmentRotation);
     this.offload = resolved as ResolvedSegmentOffload;
+    // EB-585: a re-install after a live disable re-arms readback with
+    // the new client and key space, along the live offload.
+    this.readbackOffload = resolved as ResolvedSegmentOffload;
     // Arm the background pass at once, along `open`: segments sealed
     // before the install upload without waiting for the next sweep.
     this.scheduleOffload();
+  }
+
+  /**
+   * Disables S3 segment offload live on this log (EB-585), the mirror
+   * of `installSegmentOffload` for the teardown case: the upload
+   * channel stops — no new segment is pushed, no manifest is written,
+   * and no local segment is trimmed — without restarting the log
+   * (which would drop every live subscription, queue, and replay
+   * position). Returns `true` when offload was live and is now
+   * disabled, `false` when it was already disabled (a repeat disable
+   * is a silent no-op). Throws `RangeError` when offload was never
+   * installed on this log — install it first with
+   * `installSegmentOffload` (EB-571).
+   *
+   * Only the upload side stops. Segments already uploaded are not
+   * deleted and stay readable: the resolved offload is kept as the
+   * readback config (`readbackOffload`), so a locally-trimmed segment
+   * uploaded before the disable still replays from its manifest-recorded
+   * remote key, and the readback cache keeps serving it. Local
+   * segments are kept per the installed `retainLocalSegments` — the
+   * disable itself trims nothing — and the remote manifest is left
+   * exactly as it was, never deleted and never written again until a
+   * re-install. Clearing the live offload also clears the install-once
+   * gate: `installSegmentOffload` accepts a fresh install afterwards,
+   * which re-arms uploads (and readback) with the new client and key
+   * prefix. The offload retune gates close again while disabled —
+   * `retuneOffloadClient`, `retuneOffloadKeyPrefix`,
+   * `retuneRetainLocalSegments`, and `retuneReadbackCache` all refuse
+   * until a re-install — and the live getters
+   * (`currentSegmentOffload`, `currentRetainLocalSegments`,
+   * `currentOffloadKeyPrefix`, `currentOffloadClientIsDryRun`) read
+   * `undefined`, exactly as on a never-installed log. The cumulative
+   * counters (`offloadUploaded`, `offloadFailed`, `s3Readbacks`,
+   * `s3ReadbackBytes`, `s3ReadbackCacheHits`) are untouched by the
+   * disable. The disable is live-only: a restart restores the
+   * install-time state (offload installed at construction returns,
+   * offload installed live stays unconfigured).
+   */
+  uninstallSegmentOffload(): boolean {
+    if (this.readbackOffload === undefined) {
+      throw new RangeError(
+        'DurableTopicLog.uninstallSegmentOffload requires segmentOffload to be enabled: use installSegmentOffload to enable offload',
+      );
+    }
+    if (this.offload === undefined) {
+      return false;
+    }
+    this.offload = undefined;
+    return true;
   }
 
   /**
@@ -4095,7 +4161,10 @@ export class DurableTopicLog {
     segment: ArchiveEntry,
     fromSeqExclusive: number,
   ): DurableLogRecord[] {
-    const offload = this.offload as ResolvedSegmentOffload;
+    // EB-585: readback walks the preserved install config, not the
+    // live one — a disable clears the live offload but must leave
+    // already-uploaded segments replayable.
+    const offload = this.readbackOffload as ResolvedSegmentOffload;
     const id = `${segment.topic}\0${segment.segmentId}`;
     // EB-218: serve from the local readback cache when this segment was
     // pulled before — sealed segments are immutable and hash-verified,
@@ -4108,13 +4177,13 @@ export class DurableTopicLog {
       this.readbackCache.set(id, cached);
       return cached.records.filter((rec) => rec.seq > fromSeqExclusive);
     }
-    const key = this.remoteSegmentKey(segment);
+    const key = this.remoteSegmentKey(segment, offload);
     const refuse = (detail: string): Error =>
       new Error(
         `durable log S3 offload: segment ${segment.topic} ${segment.segmentId} ${detail} ` +
           '(refusing to truncate replay)',
       );
-    const manifestEntry = this.loadRemoteManifest().entries.get(id);
+    const manifestEntry = this.loadRemoteManifest(offload).entries.get(id);
     if (manifestEntry === undefined) {
       throw refuse(`is not listed in the remote manifest (key ${key})`);
     }
@@ -4162,7 +4231,10 @@ export class DurableTopicLog {
    * budget is never cached.
    */
   private cacheReadbackSegment(id: string, records: DurableLogRecord[], bytes: number): void {
-    const offload = this.offload as ResolvedSegmentOffload;
+    // EB-585: the cache bounds come from the preserved install config,
+    // so a segment pulled after a live disable is still bounded and
+    // cached exactly as before it.
+    const offload = this.readbackOffload as ResolvedSegmentOffload;
     const maxSegments = offload.readbackCacheMaxSegments;
     const maxBytes = offload.readbackCacheMaxBytes;
     if (maxSegments === 0 || maxBytes === 0) return;
@@ -4701,10 +4773,12 @@ export class DurableTopicLog {
         bytes = undefined;
       }
       if (bytes === undefined) {
-        if (this.offload !== undefined) {
+        if (this.readbackOffload !== undefined) {
           // EB-163: locally trimmed — pull from the remote and verify
           // against the manifest hash. Throws explicitly on a missing
           // or tampered remote segment: never a silent gap in replay.
+          // EB-585: the readback config survives a live disable, so a
+          // segment uploaded before the disable still replays after it.
           for (const rec of this.readRemoteSegmentRecords(segment, fromSeqExclusive)) {
             out.push(rec);
           }

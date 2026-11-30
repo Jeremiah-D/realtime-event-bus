@@ -26804,6 +26804,133 @@ export class EventBus {
   }
 
   /**
+   * Disables durable-log S3 segment offload live (EB-585):
+   * `disableDurableLogSegmentOffload(actor?)` stops the upload
+   * channel — no sealed segment is pushed to S3, no manifest is
+   * written, and no local segment is trimmed — without restarting the
+   * bus (which would drop every live subscription, queue, and replay
+   * position). The operator's escape hatch for a compromised bucket,
+   * runaway storage cost, or an expired credential: the bus keeps
+   * serving every segment locally until offload is re-enabled with
+   * `setDurableLogSegmentOffload` (EB-571). See
+   * `EventBusOptions.durableLogSegmentOffload`, EB-163.
+   *
+   * Only the upload side stops. Segments already uploaded are not
+   * deleted and stay readable — a locally-trimmed segment uploaded
+   * before the disable still replays from its manifest-recorded
+   * remote key, and the readback cache keeps serving it — and local
+   * segments are kept per the installed `retainLocalSegments`: the
+   * disable itself trims nothing, deletes no remote object, and leaves
+   * the remote manifest exactly as it was, never deleted and never
+   * written again until a re-install. The key prefix, S3 client,
+   * namespace, readback-cache bounds, and segment rotation are
+   * untouched, and the root log's trigger and the namespace triggers
+   * keep their semantics — a trigger on a disabled bus is a zero
+   * result (`{ uploaded: 0, failed: 0, keys: [] }`, the `offloadNow`
+   * empty form), not an error. The disable clears the install-once
+   * gate: `setDurableLogSegmentOffload` accepts a fresh install
+   * afterwards, which re-arms uploads with the new client and key
+   * prefix (and re-arms readback with them too), while the offload
+   * retune gates close again until then — `setDurableLogReadbackCache`
+   * (EB-361), `setDurableLogRetainLocalSegments` (EB-362),
+   * `setDurableLogSegmentOffloadClient` (EB-399), and
+   * `reviseDurableLogSegmentOffloadKeyPrefix` (EB-582) all refuse on a
+   * disabled bus, exactly as on a never-enabled one. A dry-run client
+   * (`isDryRun === true`, `DryRunS3Client`) is disabled the same way:
+   * nothing was ever uploaded, so there is nothing to stop — the
+   * next pass after a re-install with a dry-run client only rehearses
+   * again.
+   *
+   * The change applies to the root log and to every namespace child
+   * log with offload installed (EB-580, along EB-579 — a child log
+   * without offload has nothing to stop; a namespace registered later
+   * opens its child log without offload while the bus stays disabled,
+   * see `segmentOffloadForNamespace`). It is recorded in the
+   * subscription audit log as
+   * `durable_log_segment_offload_disabled` (with `namespaces` in
+   * `detail` — the child-log prefixes the disable fanned out to, `[]`
+   * when the bus has none; only prefixes are recorded — never a key,
+   * an endpoint, or a credential).
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
+   * disable and throws `RangeError` — unlike the construction-time
+   * option, which is silently ignored without a dir, a disable
+   * explicitly refuses. A bus whose offload was never enabled also
+   * throws `RangeError`: install offload first with
+   * `setDurableLogSegmentOffload` (EB-571) — there is no upload
+   * channel to stop. A closed bus throws `RangeError` (EB-154, along
+   * `setDurableLogSegmentOffload`): close() already flushed once —
+   * there is no live log left to stop a pass on. A repeat disable is
+   * a silent no-op with no audit — disabling an already-disabled bus
+   * changes nothing, so an operator can call it idempotently. The
+   * disable is live-only: a restart restores the install-time state
+   * (along EB-399).
+   *
+   * Orthogonal to EB-163 (that is S3 offload itself — this its live
+   * teardown), to EB-582 (that revises the offload key prefix — this
+   * stops uploads; the same channel's different operations), to
+   * EB-580 (that swaps the offload client — this stops the channel;
+   * its doc states the client is untouched by a disable, and a
+   * disabled bus refuses a client swap until re-enabled), to EB-570 /
+   * EB-581 / EB-583 (those trigger the pass — this stops the channel
+   * the pass walks), and to EB-361 / EB-362 (those retune the
+   * readback-cache bounds / the local retain count on an offloaded bus
+   * — this closes their gates until a re-install).
+   *
+   * Throws `RangeError` for a bad actor, when the bus is closed, when
+   * the bus has no durable log (neither constructed with `durableLogDir` nor enabled live via `setDurableLog`, EB-567), or when
+   * offload was never enabled on this bus.
+   */
+  disableDurableLogSegmentOffload(actor = 'system'): void {
+    assertValidActor(actor, 'disableDurableLogSegmentOffload');
+    // Fail-fast on a closed bus (EB-154, along `setDurableLog` /
+    // `setDurableLogSegmentOffload`): close() already flushed once —
+    // there is no live log left to stop a pass on.
+    if (this.closed) {
+      throw new RangeError('disableDurableLogSegmentOffload: bus is closed');
+    }
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'disableDurableLogSegmentOffload requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    // `uninstallSegmentOffload` throws when offload was never
+    // installed and returns false on a repeat disable, so both cases
+    // are decided on the root log before any child log moves.
+    const rootDisabled = log.uninstallSegmentOffload();
+    if (!rootDisabled) {
+      return;
+    }
+    // EB-580: fan the disable out to every namespace child log with
+    // offload installed (EB-579) — the same stop, so a child log's
+    // later segments stay local too; one without offload has nothing
+    // to stop and is skipped, not refused. The root log was live, so
+    // every child with offload is live as well (an install fans out
+    // to all of them, and a namespace registered later opens with the
+    // live offload already installed).
+    const namespaces: string[] = [];
+    for (const [prefix, child] of this.namespaceLogs) {
+      if (child.currentSegmentOffload() !== undefined) {
+        child.uninstallSegmentOffload();
+        namespaces.push(prefix);
+      }
+    }
+    // No live client remains: a namespace registered later opens its
+    // child log without offload until offload is re-enabled, and the
+    // next install records its own client (along
+    // `setDurableLogSegmentOffload`).
+    this.durableLogOffloadClient = undefined;
+    this.auditSubscription({
+      action: 'durable_log_segment_offload_disabled',
+      actor,
+      detail: {
+        namespaces,
+      },
+    });
+  }
+
+  /**
    * Revises the durable log's S3 offload key prefix live (EB-582):
    * `reviseDurableLogSegmentOffloadKeyPrefix(keyPrefix, actor?)`
    * moves the remote key space sealed segments upload under from the
@@ -27047,8 +27174,10 @@ export class EventBus {
    * (that triggers the pass — this arms the channel the pass walks),
    * and to EB-566 / EB-567 / EB-568 (those install rotation / the log
    * / the encryptor — this the offload channel, the last of the
-   * family). There is no disable: installed offload stays installed
-   * (along EB-544 / EB-559, install-only).
+   * family). Disable it live with
+   * `disableDurableLogSegmentOffload(actor?)` (EB-585): the upload
+   * channel stops without restarting the bus, already-uploaded
+   * segments stay readable, and a fresh install re-enables it.
    *
    * Throws `RangeError` for a bad actor, when the bus is closed, when
    * the bus has no durable log, when offload is already enabled, when
