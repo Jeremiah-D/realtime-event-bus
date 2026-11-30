@@ -1364,7 +1364,13 @@ library.
   `durable_log_segment_offload_key_prefix_revised` (`{ previous, current, namespaces }` —
   only the two prefixes, never a key, an endpoint, or a credential); a remote
   manifest that cannot be read, or is corrupt, refuses the revision, and the
-  revision is live-only (a restart restores the install-time prefix). Enable offload live with
+  revision is live-only (a restart restores the install-time prefix). Revise
+  one namespace's child log alone with
+  `reviseNamespaceDurableLogSegmentOffloadKeyPrefix(namespace, keyPrefix, actor?)` (EB-586):
+  the same move and the same gates, scoped to that namespace — the root log
+  and sibling namespaces keep their prefixes — audited as
+  `durable_log_namespace_segment_offload_key_prefix_revised`
+  (`{ namespace, previous, current }`). Enable offload live with
   `setDurableLogSegmentOffload(opts, actor?)` (EB-571): it installs the
   S3 upload channel on a bus with a durable log but no offload, so a
   running bus gains the cold-storage export without restarting; segment

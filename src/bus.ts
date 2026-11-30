@@ -26971,7 +26971,10 @@ export class EventBus {
    * `segmentOffloadForNamespace`). Each child keeps its own
    * namespace suffix under the new prefix
    * (`<newPrefix>/<namespace>/`), and the root log's key space is
-   * untouched by the children's moves. It is recorded in the
+   * untouched by the children's moves. To move one namespace's child
+   * log alone — leaving the root log and every sibling namespace on
+   * their old prefixes — use
+   * `reviseNamespaceDurableLogSegmentOffloadKeyPrefix` (EB-586). It is recorded in the
    * subscription audit log as
    * `durable_log_segment_offload_key_prefix_revised` (with
    * `{ previous, current, namespaces }` in `detail` — only the two
@@ -27058,6 +27061,133 @@ export class EventBus {
         previous,
         current: keyPrefix,
         namespaces,
+      },
+    });
+  }
+
+  /**
+   * Revises one namespace's durable-log S3 offload key prefix live
+   * (EB-586), the single-namespace twin of
+   * `reviseDurableLogSegmentOffloadKeyPrefix` (EB-582): it moves the
+   * remote key space one namespace's sealed segments upload under
+   * from the old prefix to the new one — so one tenant's cold-storage
+   * prefix can be reorganised, or one bucket's prefix governance
+   * applied, without restarting the bus (which would drop every live
+   * subscription, queue, and replay position) and without moving the
+   * root log or any sibling namespace's key space. See
+   * `EventBusOptions.durableLogSegmentOffload`, EB-163.
+   *
+   * Only that child log's prefix moves — the S3 client, namespace,
+   * `retainLocalSegments`, readback-cache bounds, and segment rotation
+   * are untouched, and segments already uploaded are not re-pushed:
+   * the manifest moves with the revision (the manifest at the old key
+   * is read and written to the new key before the live prefix
+   * switches), so the next pass finds the old segments already
+   * listed. The uploaded segment objects stay at their old keys —
+   * not re-uploaded, not deleted — and their manifest entries keep
+   * the old full keys; readback walks the manifest-recorded key, so
+   * a locally-trimmed segment uploaded before the revision still
+   * replays from its old key, while segments sealed after the
+   * revision upload under the new prefix, keeping the child's own
+   * namespace suffix (`<newPrefix>/<namespace>/`). The old manifest
+   * key is left in place as a stale snapshot, never updated again and
+   * never deleted; a manifest already sitting at the new key is
+   * overwritten by the moved one. The new prefix governs from the
+   * next offload call: the next `offloadNow` pass, the next manifest
+   * load, the next remote readback — a pass already in flight keeps
+   * the resolved offload object it started with, so its remaining
+   * calls still address the old key space. A dry-run client only
+   * rehearses the move: its manifest reads as absent, so there is
+   * nothing to move, and the next pass records intended keys under
+   * the new prefix without uploading, writing a manifest, or trimming
+   * local segments. The root log and every sibling namespace keep
+   * their live prefixes, their manifests, and their segment keys
+   * exactly as they were. It is recorded in the subscription audit
+   * log as `durable_log_namespace_segment_offload_key_prefix_revised`
+   * (with `{ namespace, previous, current }` in `detail` — only the
+   * namespace and the two prefixes, never a key, an endpoint, or a
+   * credential).
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
+   * retune and throws `RangeError` — unlike the construction-time
+   * option, which is silently ignored without a dir, a revision
+   * explicitly refuses. A namespace that was never registered throws
+   * likewise (`unknown namespace`, along `deleteNamespace`), and a
+   * namespace registered before the durable log was enabled has no
+   * child log — its topics fell back to the root log
+   * (`durableLogForTopic` `?? root`), which the full revision
+   * (EB-582) already covers — so it refuses rather than revising the
+   * root log. A child log without offload installed refuses likewise:
+   * install offload first with `setDurableLogSegmentOffload`
+   * (EB-571) — there is no S3 client or remote key space to
+   * re-prefix. An illegal prefix throws `RangeError` with the live
+   * prefix and the audit log untouched: validation reuses the
+   * construction-time rule (`assertValidKeyPrefix`: a non-empty
+   * string). A revision identical to the current prefix is a no-op
+   * with no audit. A remote manifest that cannot be read, or is
+   * corrupt, refuses the revision outright. The revision is
+   * live-only: a restart restores the install-time prefix (along
+   * EB-399).
+   *
+   * Orthogonal to EB-582 (that revises the prefix on the root log and
+   * every namespace child log at once — this one namespace's child
+   * log alone; the same manifest move at a different granularity), to
+   * EB-581 (that triggers one namespace's offload pass — this revises
+   * the key space that pass walks), to EB-399 (that swaps the offload
+   * client — this the key space; its doc states the key prefix is
+   * untouched by a client revision), and to EB-361 / EB-362 (those
+   * retune the readback-cache bounds / the local retain count — this
+   * the upload key space).
+   *
+   * Throws `RangeError` for a bad actor, for an invalid namespace
+   * prefix, when the bus has no durable log (neither constructed with `durableLogDir` nor enabled live via `setDurableLog`, EB-567), when the
+   * namespace is unknown, when the namespace has no child log, when
+   * the child log has no segment offload installed, or for an illegal
+   * prefix.
+   */
+  reviseNamespaceDurableLogSegmentOffloadKeyPrefix(
+    namespace: string,
+    keyPrefix: string,
+    actor = 'system',
+  ): void {
+    assertValidActor(actor, 'reviseNamespaceDurableLogSegmentOffloadKeyPrefix');
+    validateNamespacePrefix(namespace);
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'reviseNamespaceDurableLogSegmentOffloadKeyPrefix requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (!this.namespaces.has(namespace)) {
+      throw new RangeError(`unknown namespace "${namespace}"`);
+    }
+    const child = this.namespaceLogs.get(namespace);
+    if (child === undefined) {
+      throw new RangeError(
+        `reviseNamespaceDurableLogSegmentOffloadKeyPrefix: namespace "${namespace}" was registered before the durable log was enabled and has no child log`,
+      );
+    }
+    const current = child.currentOffloadKeyPrefix();
+    if (current === undefined) {
+      throw new RangeError(
+        'reviseNamespaceDurableLogSegmentOffloadKeyPrefix requires EventBusOptions.durableLogSegmentOffload to be set: use setDurableLogSegmentOffload to enable offload live',
+      );
+    }
+    // Re-affirming the current prefix is a no-op: no retune, no audit.
+    if (keyPrefix === current) {
+      return;
+    }
+    // `retuneOffloadKeyPrefix` moves the manifest before switching
+    // the live prefix, so a manifest put that fails leaves that log
+    // unrevised and the error propagates without an audit entry.
+    const previous = child.retuneOffloadKeyPrefix(keyPrefix);
+    this.auditSubscription({
+      action: 'durable_log_namespace_segment_offload_key_prefix_revised',
+      actor,
+      detail: {
+        namespace,
+        previous,
+        current: keyPrefix,
       },
     });
   }
