@@ -26777,6 +26777,138 @@ export class EventBus {
   }
 
   /**
+   * Revises the durable log's S3 offload key prefix live (EB-582):
+   * `reviseDurableLogSegmentOffloadKeyPrefix(keyPrefix, actor?)`
+   * moves the remote key space sealed segments upload under from the
+   * old prefix to the new one — so a cold-storage namespace can be
+   * reorganised, or a bucket's prefix governance applied, without
+   * restarting the bus (which would drop every live subscription,
+   * queue, and replay position). See
+   * `EventBusOptions.durableLogSegmentOffload`, EB-163.
+   *
+   * Only the prefix moves — the S3 client, namespace,
+   * `retainLocalSegments`, readback-cache bounds, and segment rotation
+   * are untouched, and segments already uploaded are not re-pushed:
+   * the manifest moves with the revision (the manifest at the old key
+   * is read and written to the new key before the live prefix
+   * switches), so the next pass finds the old segments already
+   * listed. The uploaded segment objects stay at their old keys —
+   * not re-uploaded, not deleted — and their manifest entries keep
+   * the old full keys; readback walks the manifest-recorded key, so
+   * a locally-trimmed segment uploaded before the revision still
+   * replays from its old key, while segments sealed after the
+   * revision upload under the new prefix. The old manifest key is
+   * left in place as a stale snapshot, never updated again and never
+   * deleted; a manifest already sitting at the new key is overwritten
+   * by the moved one. The new prefix governs from the next offload
+   * call: the next `offloadNow` pass, the next manifest load, the
+   * next remote readback — a pass already in flight keeps the
+   * resolved offload object it started with, so its remaining calls
+   * still address the old key space. A dry-run client only rehearses
+   * the move: its manifest reads as absent, so there is nothing to
+   * move, and the next pass records intended keys under the new
+   * prefix without uploading, writing a manifest, or trimming local
+   * segments.
+   *
+   * The change applies to the root log and to every namespace child
+   * log with offload installed (EB-579 — a child log without offload
+   * has nothing to retune; a namespace registered later opens its
+   * child log with the live prefix already installed, see
+   * `segmentOffloadForNamespace`). Each child keeps its own
+   * namespace suffix under the new prefix
+   * (`<newPrefix>/<namespace>/`), and the root log's key space is
+   * untouched by the children's moves. It is recorded in the
+   * subscription audit log as
+   * `durable_log_segment_offload_key_prefix_revised` (with
+   * `{ previous, current, namespaces }` in `detail` — only the two
+   * prefixes, never a key, an endpoint, or a credential).
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
+   * retune and throws `RangeError` — unlike the construction-time
+   * option, which is silently ignored without a dir, a revision
+   * explicitly refuses. A bus constructed without
+   * `durableLogSegmentOffload` also throws `RangeError`: install
+   * offload first with `setDurableLogSegmentOffload` (EB-571) — there
+   * is no S3 client or remote key space to re-prefix. An illegal
+   * prefix throws `RangeError` with the live prefix and the audit log
+   * untouched: validation reuses the construction-time rule
+   * (`assertValidKeyPrefix`: a non-empty string). A revision
+   * identical to the current prefix is a no-op with no audit. A
+   * remote manifest that cannot be read, or is corrupt, refuses the
+   * revision outright — the child logs are pre-checked before the
+   * root log moves (along EB-579), so a log that would refuse is
+   * caught before anything is revised and the bus is never left
+   * half-revised. The revision is live-only: a restart restores the
+   * install-time prefix (along EB-399).
+   *
+   * Orthogonal to EB-163 (that is S3 offload itself — this its key
+   * prefix's revision), to EB-399 (that swaps the offload client —
+   * this the key space; its doc states the key prefix is untouched
+   * by a client revision), to EB-361 (that retunes the readback-cache
+   * bounds — this the key prefix, a different field of the same
+   * offload object), to EB-362 (that retunes the local retain count
+   * — same), to EB-355 (that retunes the segment-rotation triggers —
+   * this the upload key space), and to WR-492 (that revises the
+   * relay's archive-S3 key prefix — this the bus-side twin).
+   *
+   * Throws `RangeError` for a bad actor, for an illegal prefix, when
+   * the bus has no durable log (neither constructed with `durableLogDir` nor enabled live via `setDurableLog`, EB-567), or when the bus was constructed
+   * without `durableLogSegmentOffload`.
+   */
+  reviseDurableLogSegmentOffloadKeyPrefix(keyPrefix: string, actor = 'system'): void {
+    assertValidActor(actor, 'reviseDurableLogSegmentOffloadKeyPrefix');
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'reviseDurableLogSegmentOffloadKeyPrefix requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    const current = log.currentOffloadKeyPrefix();
+    if (current === undefined) {
+      throw new RangeError(
+        'reviseDurableLogSegmentOffloadKeyPrefix requires EventBusOptions.durableLogSegmentOffload to be set: use setDurableLogSegmentOffload to enable offload live',
+      );
+    }
+    // Re-affirming the current prefix is a no-op: no retune, no audit.
+    if (keyPrefix === current) {
+      return;
+    }
+    // Pre-check every log before moving anything (along EB-579): a
+    // log whose manifest cannot be read must refuse before the root
+    // log moves, or the bus would be left half-revised. The check
+    // re-validates the prefix too, so an illegal value leaves every
+    // live prefix untouched.
+    log.assertOffloadKeyPrefixRevisable(keyPrefix);
+    for (const child of this.namespaceLogs.values()) {
+      // EB-579: a namespace child log with offload installed follows
+      // the revision; one without offload has nothing to retune.
+      if (child.currentOffloadKeyPrefix() !== undefined) {
+        child.assertOffloadKeyPrefixRevisable(keyPrefix);
+      }
+    }
+    // `retuneOffloadKeyPrefix` moves the manifest before switching
+    // the live prefix, so a manifest put that fails leaves that log
+    // unrevised and the error propagates without an audit entry.
+    const previous = log.retuneOffloadKeyPrefix(keyPrefix);
+    const namespaces: string[] = [];
+    for (const [prefix, child] of this.namespaceLogs) {
+      if (child.currentOffloadKeyPrefix() !== undefined) {
+        child.retuneOffloadKeyPrefix(keyPrefix);
+        namespaces.push(prefix);
+      }
+    }
+    this.auditSubscription({
+      action: 'durable_log_segment_offload_key_prefix_revised',
+      actor,
+      detail: {
+        previous,
+        current: keyPrefix,
+        namespaces,
+      },
+    });
+  }
+
+  /**
    * The offload options a namespace child log opens with (EB-579):
    * the bus's live offload configuration — the same S3 client, key
    * prefix, retain count, and readback-cache bounds the root log
@@ -26827,11 +26959,13 @@ export class EventBus {
    * Installing arms the background pass at once (along `open`):
    * segments sealed before the install upload on the next pass
    * without waiting for the next rotation or archive sweep, and the
-   * install opens the three offload gates at once —
+   * install opens the four offload gates at once —
    * `setDurableLogReadbackCache` (EB-361),
-   * `setDurableLogRetainLocalSegments` (EB-362), and
-   * `setDurableLogSegmentOffloadClient` (EB-399) all work from the
-   * install onward. The install fans out to every namespace child log
+   * `setDurableLogRetainLocalSegments` (EB-362),
+   * `setDurableLogSegmentOffloadClient` (EB-399), and
+   * `reviseDurableLogSegmentOffloadKeyPrefix` (EB-582) all work from
+   * the install onward — the key prefix installed here is
+   * live-revisable without restarting the bus. The install fans out to every namespace child log
    * (EB-579): each child installs the same client, key prefix, retain
    * count, and readback-cache bounds under its own namespace prefix,
    * so a namespaced topic's sealed segments upload under

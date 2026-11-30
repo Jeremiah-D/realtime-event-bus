@@ -1345,7 +1345,26 @@ library.
   `null` when a client carries no brand — never an endpoint or a
   credential), live brand in
   `getDurableLogSegmentOffloadClientIsDryRun()` (the client itself is
-  never returned: it may hold credentials). Enable offload live with
+  never returned: it may hold credentials). Revise the offload key
+  prefix live with `reviseDurableLogSegmentOffloadKeyPrefix(keyPrefix, actor?)` (EB-582):
+  only the prefix moves — the S3 client, namespace, `retainLocalSegments`,
+  readback-cache bounds, and segment rotation are untouched, and segments
+  already uploaded are not re-pushed: the manifest moves with the revision
+  (read from the old key, written to the new key before the live prefix
+  switches), so the next pass finds the old segments already listed. The
+  uploaded segment objects stay at their old keys — not re-uploaded, not
+  deleted — and their manifest entries keep the old full keys, so a
+  locally-trimmed segment uploaded before the revision still replays from
+  its old key, while segments sealed after the revision upload under the
+  new prefix; the old manifest key is left as a stale snapshot, never
+  updated again. The new prefix governs from the next offload call, and a
+  pass already in flight keeps the prefix it started with. Same gates
+  (requires a durable log — constructed with `durableLogDir` or enabled live via `setDurableLog`, EB-567 — and a bus with `durableLogSegmentOffload`, constructed with it or enabled live via `setDurableLogSegmentOffload`, EB-571, follows to every namespace child log with offload installed, each keeping its own namespace suffix under the new prefix, EB-579) and the same
+  no-op rule for re-affirming the live prefix, audited as
+  `durable_log_segment_offload_key_prefix_revised` (`{ previous, current, namespaces }` —
+  only the two prefixes, never a key, an endpoint, or a credential); a remote
+  manifest that cannot be read, or is corrupt, refuses the revision, and the
+  revision is live-only (a restart restores the install-time prefix). Enable offload live with
   `setDurableLogSegmentOffload(opts, actor?)` (EB-571): it installs the
   S3 upload channel on a bus with a durable log but no offload, so a
   running bus gains the cold-storage export without restarting; segment
@@ -1356,9 +1375,9 @@ library.
   readback-cache bounds), so an illegal option refuses with the bus
   still unconfigured and a later valid call still enables it; installing
   arms the background pass at once, so segments sealed before the
-  install upload on the next pass, and it opens the three offload gates
+  install upload on the next pass, and it opens the four offload gates
   at once (`setDurableLogReadbackCache`, `setDurableLogRetainLocalSegments`,
-  `setDurableLogSegmentOffloadClient`). A bus with no durable log, a bus
+  `setDurableLogSegmentOffloadClient`, `reviseDurableLogSegmentOffloadKeyPrefix`). A bus with no durable log, a bus
   that already has offload (install-only, never replaced), and a closed
   bus all refuse with `RangeError`; `null` is a silent no-op with no
   audit; audited as `durable_log_segment_offload_enabled` (the resolved

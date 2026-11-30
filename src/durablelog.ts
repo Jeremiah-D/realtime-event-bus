@@ -625,6 +625,17 @@ function assertValidRetainLocalSegments(value: unknown): void {
 }
 
 /**
+ * EB-582: the construction-time rule for the S3 offload key prefix,
+ * shared by `resolveSegmentOffloadOptions` and
+ * `retuneOffloadKeyPrefix`: a non-empty string, else `RangeError`.
+ */
+function assertValidKeyPrefix(value: unknown): void {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new RangeError('segmentOffload.keyPrefix must be a non-empty string');
+  }
+}
+
+/**
  * EB-361: the construction-time rule for the readback-cache bounds,
  * shared by `resolveSegmentOffloadOptions` and `retuneReadbackCache`:
  * both bounds must be non-negative integers, else `RangeError`.
@@ -673,9 +684,7 @@ function resolveSegmentOffloadOptions(
     );
   }
   const resolvedPrefix = keyPrefix ?? 'durable-log-offload';
-  if (typeof resolvedPrefix !== 'string' || resolvedPrefix.length === 0) {
-    throw new RangeError('segmentOffload.keyPrefix must be a non-empty string');
-  }
+  assertValidKeyPrefix(resolvedPrefix);
   const resolvedNamespace = namespace ?? '';
   if (typeof resolvedNamespace !== 'string') {
     throw new RangeError('segmentOffload.namespace must be a string');
@@ -2680,6 +2689,15 @@ export class DurableTopicLog {
   }
 
   /**
+   * The live S3 offload key prefix — the live value
+   * `retuneOffloadKeyPrefix` moves. `undefined` when S3 offload is
+   * not enabled on this log (there is no key space to prefix).
+   */
+  currentOffloadKeyPrefix(): string | undefined {
+    return this.offload === undefined ? undefined : this.offload.keyPrefix;
+  }
+
+  /**
    * Changes the S3 offload local-retain segment count at runtime
    * (EB-362): how many newest archived segments per topic stay local
    * after upload (see `EventBusOptions.durableLogSegmentOffload`,
@@ -2808,6 +2826,111 @@ export class DurableTopicLog {
     if (s3 === offload.s3) return oldIsDryRun;
     offload.s3 = s3;
     return oldIsDryRun;
+  }
+
+  /**
+   * Validates that the S3 offload key prefix could be revised on
+   * this log right now, without revising anything (EB-582): throws
+   * `RangeError` when offload is not enabled (there is no key space
+   * to re-prefix) or for an illegal prefix (reusing the
+   * construction-time rule `assertValidKeyPrefix`: a non-empty
+   * string), and throws when the remote manifest at the current key
+   * cannot be read (transport failure) or is corrupt — revising
+   * would abandon it at the old key and orphan every segment it
+   * lists. The bus calls this on the root log and on every namespace
+   * child log with offload installed before revising any of them, so
+   * a log that would refuse is caught before anything moves —
+   * otherwise the bus would be left half-revised. A passing check
+   * cannot go stale before the revision that follows it: the two
+   * run back to back with nothing in between that could move a
+   * log's offload state (a transport outage striking between the
+   * check and the move still leaves that log unrevised — the move
+   * switches the live prefix only after its manifest put lands).
+   */
+  assertOffloadKeyPrefixRevisable(keyPrefix: string): void {
+    if (this.offload === undefined) {
+      throw new RangeError(
+        'DurableTopicLog.retuneOffloadKeyPrefix requires segmentOffload to be enabled: use installSegmentOffload to enable offload',
+      );
+    }
+    assertValidKeyPrefix(keyPrefix);
+    const loaded = this.loadRemoteManifest();
+    if (loaded.corrupt) {
+      throw new Error(
+        'DurableTopicLog.retuneOffloadKeyPrefix: remote manifest is corrupt, refusing to revise key prefix',
+      );
+    }
+  }
+
+  /**
+   * Changes the S3 offload key prefix at runtime (EB-582): the
+   * remote key space sealed segments upload under moves from the
+   * old prefix to the new one — so a cold-storage namespace can be
+   * reorganised, or a bucket's prefix governance applied, without
+   * restarting the log (which would drop every live subscription,
+   * queue, and replay position). Returns the previous prefix.
+   * Throws `RangeError` for an illegal prefix (reusing the
+   * construction-time rule `assertValidKeyPrefix`: a non-empty
+   * string), leaving the live prefix exactly as it was, and for a
+   * log without segment offload — install offload first with
+   * `installSegmentOffload` (EB-571). A revision identical to the
+   * current prefix is a no-op returning the current prefix.
+   *
+   * Only the prefix moves: the S3 client, namespace,
+   * `retainLocalSegments`, readback-cache bounds, and segment
+   * rotation are untouched, and segments already uploaded are not
+   * re-pushed — the manifest moves with the revision (see below) and
+   * the next pass finds them already listed. The new prefix governs
+   * from the next offload call: the next `offloadNow` pass, the next
+   * manifest load, the next remote readback. A pass already in
+   * flight keeps the resolved offload it started with — `offloadNow`
+   * captures its prefix at entry — so its remaining calls still
+   * address the old key space.
+   *
+   * The manifest moves first: the manifest at the old key is read
+   * and written to the new key (get + put — the client has no copy),
+   * and only then does the live prefix switch. A manifest that
+   * cannot be read, or is corrupt, refuses the revision outright
+   * (fail closed — overwriting or abandoning an unreadable manifest
+   * would orphan every segment it lists), and a manifest put that
+   * fails leaves the live prefix untouched, so a later call can
+   * retry. The old manifest key is left in place as a stale
+   * snapshot, never updated again and never deleted. A manifest
+   * already sitting at the new key is overwritten by the moved one
+   * (its segments stay reachable: the moved manifest lists the same
+   * segments, and any segment the new key's old manifest alone knew
+   * is re-uploaded idempotently by the next pass).
+   *
+   * The uploaded segment objects stay at their old keys — not
+   * re-uploaded, not deleted — and their manifest entries keep the
+   * old full keys: readback walks the manifest-recorded key (see
+   * `readRemoteSegmentRecords`), so a locally-trimmed segment
+   * uploaded before the revision still replays from its old key,
+   * while segments sealed after the revision upload under the new
+   * prefix. A dry-run client only rehearses the move: its manifest
+   * reads as absent, so there is nothing to move, and the next pass
+   * records intended keys under the new prefix without uploading,
+   * writing a manifest, or trimming local segments — swapping back
+   * to a real client resumes real uploads (and the next real pass
+   * re-uploads, under the new prefix, any segment the rehearsal
+   * never manifested, along the dry-run offload pass itself).
+   */
+  retuneOffloadKeyPrefix(keyPrefix: string): string {
+    this.assertOffloadKeyPrefixRevisable(keyPrefix);
+    const offload = this.offload as ResolvedSegmentOffload;
+    const previous = offload.keyPrefix;
+    if (keyPrefix === previous) return previous;
+    const loaded = this.loadRemoteManifest();
+    if (loaded.entries.size > 0) {
+      // The manifest moves to the new key before the live prefix
+      // switches; the entries keep their old full segment keys.
+      offload.s3.putObject(
+        this.remoteManifestKey({ ...offload, keyPrefix }),
+        Buffer.from(JSON.stringify({ v: 1, segments: [...loaded.entries.values()] }), 'utf8'),
+      );
+    }
+    offload.keyPrefix = keyPrefix;
+    return previous;
   }
 
   /**
@@ -3779,17 +3902,25 @@ export class DurableTopicLog {
    * segment — `<keyPrefix>/[<namespace>/]<urlencoded-topic>.seg-<seqStart>-<seqEnd>.jsonl.gz`.
    * The same content always addresses the same key, so re-uploads are
    * idempotent and two logs can never collide: topic names are
-   * URL-encoded and the seq range is part of the key.
+   * URL-encoded and the seq range is part of the key. The resolved
+   * offload the caller passes governs the key space — `offloadNow`
+   * passes the object it captured at entry (EB-582), so a pass
+   * already in flight keeps the key prefix it started with even if
+   * the live prefix is revised mid-pass.
    */
-  private remoteSegmentKey(entry: ArchiveEntry): string {
-    const offload = this.offload as ResolvedSegmentOffload;
+  private remoteSegmentKey(entry: ArchiveEntry, offload: ResolvedSegmentOffload = this.offload as ResolvedSegmentOffload): string {
     const ns = offload.namespace === '' ? '' : `${encodeURIComponent(offload.namespace)}/`;
     return `${offload.keyPrefix}/${ns}${encodeURIComponent(entry.topic)}.seg-${entry.seqStart}-${entry.seqEnd}.jsonl.gz`;
   }
 
-  /** EB-163: the remote manifest key — `<keyPrefix>/[<namespace>/]manifest.json`. */
-  private remoteManifestKey(): string {
-    const offload = this.offload as ResolvedSegmentOffload;
+  /**
+   * EB-163: the remote manifest key — `<keyPrefix>/[<namespace>/]manifest.json`.
+   * The resolved offload the caller passes governs the key space —
+   * `offloadNow` passes the object it captured at entry (EB-582),
+   * and `retuneOffloadKeyPrefix` passes a copy carrying the new
+   * prefix for the manifest's new key.
+   */
+  private remoteManifestKey(offload: ResolvedSegmentOffload = this.offload as ResolvedSegmentOffload): string {
     const ns = offload.namespace === '' ? '' : `${encodeURIComponent(offload.namespace)}/`;
     return `${offload.keyPrefix}/${ns}manifest.json`;
   }
@@ -3800,14 +3931,15 @@ export class DurableTopicLog {
    * `corrupt: true` when the object exists but is not a well-formed
    * manifest — the offload pass fails closed on that, never overwrites
    * a manifest it cannot read (that would orphan every segment it
-   * lists). Throws on transport failure.
+   * lists). Throws on transport failure. The resolved offload the
+   * caller passes governs the key space — `offloadNow` passes the
+   * object it captured at entry (EB-582).
    */
-  private loadRemoteManifest(): {
+  private loadRemoteManifest(offload: ResolvedSegmentOffload = this.offload as ResolvedSegmentOffload): {
     entries: Map<string, RemoteOffloadManifestEntry>;
     corrupt: boolean;
   } {
-    const offload = this.offload as ResolvedSegmentOffload;
-    const raw = offload.s3.getObject(this.remoteManifestKey());
+    const raw = offload.s3.getObject(this.remoteManifestKey(offload));
     const entries = new Map<string, RemoteOffloadManifestEntry>();
     if (raw === undefined) return { entries, corrupt: false };
     let parsed: unknown;
@@ -3836,7 +3968,10 @@ export class DurableTopicLog {
    * client only records intended keys — no manifest write, no local
    * trim, no upload accounting. Never throws: per-segment failures are
    * counted in `stats().offloadFailed` and retried on the next pass.
-   * Returns what this pass did, for operators and tests.
+   * Returns what this pass did, for operators and tests. The pass
+   * captures the resolved offload options — including the key prefix —
+   * at entry (EB-582), so a key-prefix revision landing mid-pass
+   * cannot redirect the keys this pass already computed.
    */
   offloadNow(): { uploaded: number; failed: number; keys: string[] } {
     const offload = this.offload;
@@ -3845,7 +3980,7 @@ export class DurableTopicLog {
     const dryRun = offload.s3.isDryRun === true;
     let manifest: Map<string, RemoteOffloadManifestEntry>;
     try {
-      const loaded = this.loadRemoteManifest();
+      const loaded = this.loadRemoteManifest(offload);
       if (loaded.corrupt) {
         // Fail closed: overwriting an unreadable manifest would orphan
         // the segments it lists.
@@ -3863,7 +3998,7 @@ export class DurableTopicLog {
     for (const entry of this.archives) {
       const id = `${entry.topic}\0${entry.segmentId}`;
       if (manifest.has(id)) continue;
-      const key = this.remoteSegmentKey(entry);
+      const key = this.remoteSegmentKey(entry, offload);
       let bytes: Uint8Array | undefined;
       try {
         bytes = this.backend.read(entry.path);
@@ -3907,7 +4042,7 @@ export class DurableTopicLog {
     if (manifestDirty) {
       try {
         offload.s3.putObject(
-          this.remoteManifestKey(),
+          this.remoteManifestKey(offload),
           Buffer.from(JSON.stringify({ v: 1, segments: [...manifest.values()] }), 'utf8'),
         );
       } catch {
@@ -3983,12 +4118,18 @@ export class DurableTopicLog {
     if (manifestEntry === undefined) {
       throw refuse(`is not listed in the remote manifest (key ${key})`);
     }
-    if (!offload.s3.headObject(key)) {
-      throw refuse(`is missing remotely (key ${key})`);
+    // EB-582: the segment's bytes live at the key the manifest
+    // recorded for it — a key-prefix revision moves the manifest but
+    // leaves already-uploaded objects at their old keys, so a
+    // recomputed key would miss them. For a never-revised log the
+    // recorded key is the recomputed one.
+    const recordedKey = manifestEntry.key;
+    if (!offload.s3.headObject(recordedKey)) {
+      throw refuse(`is missing remotely (key ${recordedKey})`);
     }
-    const bytes = offload.s3.getObject(key);
+    const bytes = offload.s3.getObject(recordedKey);
     if (bytes === undefined) {
-      throw refuse(`is missing remotely (key ${key})`);
+      throw refuse(`is missing remotely (key ${recordedKey})`);
     }
     const actual = createHash('sha256').update(bytes).digest('hex');
     if (actual !== manifestEntry.sha256) {
