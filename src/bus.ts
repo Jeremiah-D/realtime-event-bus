@@ -8657,6 +8657,33 @@ export interface BusStats {
      * copy). Absent when offload is disabled.
      */
     retainLocalSegments?: number;
+    /**
+     * Per-namespace durable-log S3 offload counters (EB-584): one row
+     * per registered namespace, in registration order — the child
+     * log's upload/failure/readback counters, so a tenant whose STS
+     * credentials expired shows its own failures instead of hiding
+     * behind the root log's all-green aggregates. A namespace with no
+     * child log (registered before the durable log was enabled)
+     * reports all zeros — its topics fell back to the root log, whose
+     * counters already cover them. Counts only: no keys, endpoints,
+     * or client material ever appears here. Absent when no namespace
+     * is registered.
+     */
+    namespaces?: Record<
+      string,
+      {
+        /** Archived segments the child log uploaded to the remote. */
+        offloadUploaded: number;
+        /** Offload attempts that failed (segment upload or manifest write). */
+        offloadFailed: number;
+        /** Remote segment pulls (readbacks) that reached S3. */
+        s3Readbacks: number;
+        /** Total bytes downloaded by remote segment pulls. */
+        s3ReadbackBytes: number;
+        /** Readback reads served from the local readback cache. */
+        s3ReadbackCacheHits: number;
+      }
+    >;
   };
   /**
    * In-memory lookback buffers (EB-176, see `setTopicLookback`): the
@@ -78138,6 +78165,42 @@ export class EventBus {
             durableLog: {
               dir: this.durableLog.dir,
               ...this.durableLog.stats(),
+              // Per-namespace durable-log S3 offload counters (EB-584):
+              // one row per registered namespace, in registration
+              // order — the child log's upload/failure/readback
+              // counters, so a tenant whose STS credentials expired
+              // shows its own failures instead of hiding behind the
+              // root log's all-green aggregates. A namespace with no
+              // child log (registered before the durable log was
+              // enabled) reports all zeros — its topics fell back to
+              // the root log, whose counters already cover them.
+              // Omitted when no namespace is registered, so
+              // namespace-free snapshots are byte-identical to before.
+              // Plain-data copies of the child counters — the snapshot
+              // never aliases live state, and no key, endpoint, or
+              // client material is ever recorded here.
+              ...(this.namespaces.size === 0
+                ? {}
+                : {
+                    namespaces: ((): NonNullable<
+                      NonNullable<BusStats['durableLog']>['namespaces']
+                    > => {
+                      const rows: NonNullable<
+                        NonNullable<BusStats['durableLog']>['namespaces']
+                      > = {};
+                      for (const prefix of this.namespaces.keys()) {
+                        const childStats = this.namespaceLogs.get(prefix)?.stats();
+                        rows[prefix] = {
+                          offloadUploaded: childStats?.offloadUploaded ?? 0,
+                          offloadFailed: childStats?.offloadFailed ?? 0,
+                          s3Readbacks: childStats?.s3Readbacks ?? 0,
+                          s3ReadbackBytes: childStats?.s3ReadbackBytes ?? 0,
+                          s3ReadbackCacheHits: childStats?.s3ReadbackCacheHits ?? 0,
+                        };
+                      }
+                      return rows;
+                    })(),
+                  }),
             },
           }),
       // In-memory lookback buffers (EB-176): always present, even with
