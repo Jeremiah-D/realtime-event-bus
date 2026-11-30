@@ -1375,7 +1375,13 @@ library.
   swapped in live is walked at once; audited as
   `durable_log_offload_triggered` (`{ uploaded, failed }` — the keys are
   never recorded), a bus with no durable log refuses with `RangeError`,
-  and a bus constructed without offload returns the zero result. Flip keyed compaction live
+  and a bus constructed without offload returns the zero result.
+  Namespace child logs are not pushed by this trigger — push one
+  namespace's sealed segments with
+  `triggerNamespaceDurableLogOffload(namespace, actor?)` (EB-581),
+  audited as `durable_log_namespace_offload_triggered`
+  (`{ namespace, uploaded, failed }` — the keys are never recorded).
+  Flip keyed compaction live
   with `setDurableLogKeyCompaction(enabled, actor?)` (EB-364): enabling switches the read view to
   latest-per-key at once (superseded records stop replaying even before the file is rewritten) and
   rebuilds each log's key index and superseded counts from disk, so the next append counts the dead
