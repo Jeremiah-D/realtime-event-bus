@@ -26658,7 +26658,8 @@ export class EventBus {
   }
 
   /**
-   * Replaces the durable log's S3 offload client live (EB-399) without
+   * Replaces the durable log's S3 offload client live (EB-399; fanned
+   * out to namespace child logs by EB-580) without
    * restarting the bus: `setDurableLogSegmentOffloadClient(s3, actor?)`
    * swaps the transport the log uploads sealed segments with, reads the
    * remote manifest through, and pulls trimmed segments back down
@@ -26687,11 +26688,16 @@ export class EventBus {
    * dry-run brand follows the live client (see
    * `getDurableLogSegmentOffloadClientIsDryRun`).
    *
-   * The change applies to the root log; namespace child logs do not
-   * offload, so the revision skips them. It is recorded in the
+   * The change applies to the root log and to every namespace child
+   * log with offload installed (EB-580, along EB-579 — a child log
+   * without offload has nothing to retune; a namespace registered
+   * later opens its child log with the live client already installed,
+   * see `createNamespace`). It is recorded in the
    * subscription audit log as
    * `durable_log_segment_offload_client_revised` (with the previous and
-   * new dry-run brands in `detail`; an absent brand is recorded as
+   * new dry-run brands in `detail`, plus `namespaces` — the child-log
+   * prefixes the revision fanned out to, `[]` when the bus has none;
+   * an absent brand is recorded as
    * `null`). Only the dry-run booleans are recorded — never an endpoint
    * or a credential, along the `storage-s3.ts` "passed at configuration
    * time — never logged" rule — and there is no getter that returns the
@@ -26746,12 +26752,26 @@ export class EventBus {
     // moving anything, so an illegal client leaves the live one untouched.
     const oldIsDryRun = log.retuneOffloadClient(s3);
     this.durableLogOffloadClient = s3;
+    // EB-580: fan the revision out to every namespace child log with
+    // offload installed (EB-579) — the same client, so a child log's
+    // later uploads and readbacks walk the new client too; one without
+    // offload has nothing to retune and is skipped, not refused. The
+    // shape was already validated on the root log, so this loop cannot
+    // refuse.
+    const namespaces: string[] = [];
+    for (const [prefix, child] of this.namespaceLogs) {
+      if (child.currentRetainLocalSegments() !== undefined) {
+        child.retuneOffloadClient(s3);
+        namespaces.push(prefix);
+      }
+    }
     this.auditSubscription({
       action: 'durable_log_segment_offload_client_revised',
       actor,
       detail: {
         isDryRun: s3.isDryRun ?? null,
         oldIsDryRun: oldIsDryRun ?? null,
+        namespaces,
       },
     });
   }

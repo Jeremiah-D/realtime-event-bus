@@ -307,14 +307,14 @@ test('revision audits the exact dry-run brands and the getter follows', () => {
   bus.setDurableLogSegmentOffloadClient(dry, 'ops-oncall');
   assert.equal(audit(bus).length, 1);
   assert.equal(audit(bus)[0].actor, 'ops-oncall');
-  assert.deepEqual(audit(bus)[0].detail, { isDryRun: true, oldIsDryRun: null });
+  assert.deepEqual(audit(bus)[0].detail, { isDryRun: true, oldIsDryRun: null, namespaces: [] });
   assert.equal(bus.getDurableLogSegmentOffloadClientIsDryRun(), true);
   // No endpoint or credential material anywhere in the audit trail.
   assert.equal(JSON.stringify(audit(bus)).includes('durable-log-offload'), false);
 
   bus.setDurableLogSegmentOffloadClient(a);
   assert.equal(audit(bus).length, 2);
-  assert.deepEqual(audit(bus)[1].detail, { isDryRun: null, oldIsDryRun: true });
+  assert.deepEqual(audit(bus)[1].detail, { isDryRun: null, oldIsDryRun: true, namespaces: [] });
   assert.equal(bus.getDurableLogSegmentOffloadClientIsDryRun(), undefined);
 });
 

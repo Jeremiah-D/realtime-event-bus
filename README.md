@@ -1339,9 +1339,9 @@ library.
   serve the same bucket and key space (the operator's precondition). A
   dry-run client (`DryRunS3Client`) records intended keys and never
   uploads, writes a manifest, or trims local segments — swapping back to
-  a real client resumes real uploads. Same gates (requires a durable log — constructed with `durableLogDir` or enabled live via `setDurableLog`, EB-567 — and a bus with `durableLogSegmentOffload`, constructed with it or enabled live via `setDurableLogSegmentOffload`, EB-571, skips namespace child logs) and the same
+  a real client resumes real uploads. Same gates (requires a durable log — constructed with `durableLogDir` or enabled live via `setDurableLog`, EB-567 — and a bus with `durableLogSegmentOffload`, constructed with it or enabled live via `setDurableLogSegmentOffload`, EB-571, follows to every namespace child log with offload installed, EB-580) and the same
   no-op rule for re-installing the live client, audited as
-  `durable_log_segment_offload_client_revised` (`{ isDryRun, oldIsDryRun }`,
+  `durable_log_segment_offload_client_revised` (`{ isDryRun, oldIsDryRun, namespaces }`,
   `null` when a client carries no brand — never an endpoint or a
   credential), live brand in
   `getDurableLogSegmentOffloadClientIsDryRun()` (the client itself is
