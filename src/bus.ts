@@ -26871,7 +26871,10 @@ export class EventBus {
    * log with offload installed (EB-580, along EB-579 — a child log
    * without offload has nothing to stop; a namespace registered later
    * opens its child log without offload while the bus stays disabled,
-   * see `segmentOffloadForNamespace`). It is recorded in the
+   * see `segmentOffloadForNamespace`). Disable one namespace's child log
+   * alone with `disableNamespaceDurableLogSegmentOffload(namespace, actor?)`
+   * (EB-589) — the same stop, scoped to that namespace; the root log and
+   * every sibling namespace keep uploading. It is recorded in the
    * subscription audit log as
    * `durable_log_segment_offload_disabled` (with `namespaces` in
    * `detail` — the child-log prefixes the disable fanned out to, `[]`
@@ -26899,7 +26902,9 @@ export class EventBus {
    * its doc states the client is untouched by a disable, and a
    * disabled bus refuses a client swap until re-enabled), to EB-570 /
    * EB-581 / EB-583 (those trigger the pass — this stops the channel
-   * the pass walks), and to EB-361 / EB-362 (those retune the
+   * the pass walks), to EB-589 (that disables one namespace's child log
+   * alone — this stops the root log and every namespace child log at
+   * once; the same stop at a different granularity), and to EB-361 / EB-362 (those retune the
    * readback-cache bounds / the local retain count on an offloaded bus
    * — this closes their gates until a re-install).
    *
@@ -26952,6 +26957,114 @@ export class EventBus {
       actor,
       detail: {
         namespaces,
+      },
+    });
+  }
+
+  /**
+   * Disables durable-log S3 segment offload live on one namespace's
+   * child log alone (EB-589), the single-namespace twin of
+   * `disableDurableLogSegmentOffload` (EB-585): it stops the upload
+   * channel for that namespace only — no sealed segment of its child
+   * log is pushed to S3 — without restarting the bus (which would
+   * drop every live subscription, queue, and replay position). The
+   * operator's escape hatch for one tenant whose bucket was
+   * compromised, whose storage cost ran away, or whose credential
+   * expired: that namespace's segments keep serving locally while
+   * the root log and every sibling namespace keep uploading.
+   *
+   * Only the upload side stops, and only for that namespace.
+   * Segments already uploaded are not deleted and stay readable — a
+   * locally-trimmed segment uploaded before the disable still replays
+   * from its manifest-recorded remote key, and the readback cache
+   * keeps serving it — and local segments are kept per the installed
+   * `retainLocalSegments`: the disable itself trims nothing, deletes
+   * no remote object, and leaves the remote manifest exactly as it
+   * was, never deleted and never written again until a re-install.
+   * The key prefix, S3 client, namespace, readback-cache bounds, and
+   * segment rotation are untouched, and the root log's trigger and
+   * the sibling namespace triggers keep their semantics — a trigger
+   * on the disabled namespace is a zero result (`{ uploaded: 0,
+   * failed: 0, keys: [] }`, the `offloadNow` empty form), not an
+   * error. The disable clears the install-once gate of that child
+   * log: a later full re-enable — `setDurableLogSegmentOffload`
+   * (EB-571) after a full disable (EB-585) — fans the install back
+   * out to it, so the namespace uploads again under the fresh
+   * install; until then the child log's retune gates stay closed,
+   * exactly as on a never-enabled log (along the log-level
+   * `uninstallSegmentOffload` doc).
+   *
+   * It is recorded in the subscription audit log as
+   * `durable_log_namespace_segment_offload_disabled` (with
+   * `namespace` in `detail` — only the prefix is recorded, never a
+   * key, an endpoint, or a credential).
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
+   * disable and throws `RangeError` — unlike the construction-time
+   * option, which is silently ignored without a dir, a disable
+   * explicitly refuses. A namespace that was never registered throws
+   * likewise (`unknown namespace`, along `deleteNamespace`), and a
+   * namespace registered before the durable log was enabled has no
+   * child log — its topics fell back to the root log
+   * (`durableLogForTopic` `?? root`), which the full disable
+   * (EB-585) already covers — so it refuses rather than disabling
+   * the root log. A child log without offload installed refuses
+   * likewise: install offload first with
+   * `setDurableLogSegmentOffload` (EB-571) — there is no upload
+   * channel to stop (the refusal rides the log-level gate,
+   * `uninstallSegmentOffload` throwing when offload was never
+   * installed, along EB-585's root-log decision). A repeat disable
+   * is a silent no-op with no audit — disabling an
+   * already-disabled namespace changes nothing, so an operator can
+   * call it idempotently. The disable is live-only: a restart
+   * restores the install-time state (along EB-399).
+   *
+   * Orthogonal to EB-585 (that disables the root log and every
+   * namespace child log at once — this one namespace's child log
+   * alone; the same stop at a different granularity), to EB-586
+   * (that revises one namespace's offload key prefix — this stops
+   * its upload channel; the same channel's different operations),
+   * to EB-581 (that triggers one namespace's offload pass — this
+   * stops the channel the pass walks), and to EB-361 / EB-362
+   * (those retune the readback-cache bounds / the local retain
+   * count on an offloaded bus — this closes that namespace's gates
+   * until a re-install).
+   *
+   * Throws `RangeError` for a bad actor, for an invalid namespace
+   * prefix, when the bus has no durable log (neither constructed with `durableLogDir` nor enabled live via `setDurableLog`, EB-567), when the
+   * namespace is unknown, when the namespace has no child log, or when
+   * the child log has no segment offload installed.
+   */
+  disableNamespaceDurableLogSegmentOffload(namespace: string, actor = 'system'): void {
+    assertValidActor(actor, 'disableNamespaceDurableLogSegmentOffload');
+    validateNamespacePrefix(namespace);
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'disableNamespaceDurableLogSegmentOffload requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (!this.namespaces.has(namespace)) {
+      throw new RangeError(`unknown namespace "${namespace}"`);
+    }
+    const child = this.namespaceLogs.get(namespace);
+    if (child === undefined) {
+      throw new RangeError(
+        `disableNamespaceDurableLogSegmentOffload: namespace "${namespace}" was registered before the durable log was enabled and has no child log`,
+      );
+    }
+    // `uninstallSegmentOffload` throws when offload was never
+    // installed and returns false on a repeat disable, so both cases
+    // are decided on the child log before anything moves.
+    const disabled = child.uninstallSegmentOffload();
+    if (!disabled) {
+      return;
+    }
+    this.auditSubscription({
+      action: 'durable_log_namespace_segment_offload_disabled',
+      actor,
+      detail: {
+        namespace,
       },
     });
   }

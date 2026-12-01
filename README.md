@@ -1405,7 +1405,13 @@ library.
   child-log prefixes, never a key, an endpoint, or a credential), a
   bus whose offload was never enabled refuses with `RangeError`, and
   the disable is live-only (a restart restores the install-time
-  state). Trigger an offload pass on
+  state). Disable one namespace's child log alone with
+  `disableNamespaceDurableLogSegmentOffload(namespace, actor?)` (EB-589):
+  the same stop, scoped to that namespace — the root log and sibling
+  namespaces keep uploading — audited as
+  `durable_log_namespace_segment_offload_disabled` (`{ namespace }` —
+  only the prefix, never a key, an endpoint, or a credential). Trigger
+  an offload pass on
   demand with `triggerDurableLogOffload(actor?)` (EB-570): it runs the
   root log's offload pass synchronously and returns `{ uploaded, failed,
   keys }`, so sealed segments can be pushed inside a maintenance window
