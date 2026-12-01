@@ -26409,7 +26409,10 @@ export class EventBus {
    * The change applies to the root log and to every namespace child
    * log with offload installed (EB-579 — a child log without offload
    * has nothing to retune; a namespace registered later opens its
-   * child log with the live offload already installed). It is recorded in the
+   * child log with the live offload already installed). To retune one
+   * namespace's child log alone — leaving the root log and every
+   * sibling namespace on their old counts — use
+   * `reviseNamespaceDurableLogRetainLocalSegments` (EB-590). It is recorded in the
    * subscription audit log as
    * `durable_log_retain_local_segments_revised` (with the previous and
    * new counts in `detail`; `Infinity` is recorded as `null`, since
@@ -26478,6 +26481,112 @@ export class EventBus {
       detail: {
         retainLocalSegments: retainLocalSegments === Infinity ? null : retainLocalSegments,
         oldRetainLocalSegments: current === Infinity ? null : current,
+      },
+    });
+  }
+
+  /**
+   * (EB-590): `reviseNamespaceDurableLogRetainLocalSegments(namespace, retainLocalSegments, actor?)`
+   * retunes one namespace's durable-log S3 offload local-retain segment
+   * count live — how many newest archived segments of that namespace's
+   * child log stay local after upload (see
+   * `EventBusOptions.durableLogSegmentOffload`, EB-163; default
+   * `Infinity` — the remote is a pure replica) — without moving the
+   * root log or any sibling namespace.
+   *
+   * Only that child log's retain count moves — the S3 client, key
+   * prefix, namespace, readback-cache bounds, and segment rotation are
+   * untouched, and the root log and every sibling namespace keep their
+   * live counts exactly as they were. Tightening takes effect at once:
+   * local segments beyond the new bound are deleted now
+   * (least-recently-used first, only segments the remote manifest
+   * confirms as uploaded), so a tightened child log never keeps local
+   * copies over the new bound waiting for the next offload pass;
+   * loosening simply allows more local copies and governs from the
+   * next `offloadNow` pass. A count of 0 keeps nothing local
+   * (archived segments are deleted locally once the manifest confirms
+   * them remote — reads fall back to remote readback); `Infinity`
+   * restores full retention. The change is recorded in the
+   * subscription audit log as
+   * `durable_log_namespace_retain_local_segments_revised` (with the
+   * namespace and the previous and new counts in `detail`; `Infinity`
+   * is recorded as `null`, since JSON has no `Infinity`).
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
+   * retune and throws `RangeError` — unlike the construction-time
+   * option, which is silently ignored without a dir, a revision
+   * explicitly refuses. A namespace that was never registered refuses
+   * likewise (`unknown namespace`), and a namespace registered before
+   * the durable log was enabled has no child log — its topics fell back
+   * to the root log, which the full revision (EB-362) already covers —
+   * so it refuses rather than retuning the root log. A child log
+   * without offload installed refuses with `RangeError`: install
+   * offload first with `setDurableLogSegmentOffload` (EB-571) — there
+   * is no S3 client or remote manifest for the retention to serve. An illegal value
+   * throws `RangeError` with the live count and the audit log
+   * untouched: validation reuses the construction-time rule
+   * (`assertValidRetainLocalSegments`: a non-negative integer or
+   * `Infinity`). A revision identical to the current count is a no-op
+   * with no audit. When the remote manifest cannot be read, the value
+   * still moves and the trim is deferred to the next automatic
+   * offload pass (counted in that child log's `offloadFailed`); a
+   * dry-run S3 client never trims.
+   *
+   * Orthogonal to EB-362 (that retunes the retain count on the root log and
+   * every namespace child log at once — this one namespace's child log
+   * alone; the same retune at a different granularity), to EB-586
+   * (that revises one namespace's offload key prefix — this its local
+   * retain count; the same channel's different fields), and to EB-361
+   * (that retunes the readback-cache bounds — this the local retain
+   * count, a different field of the same offload object).
+   *
+   * Throws `RangeError` for a bad actor, for an invalid namespace
+   * prefix, when the bus has no durable log (neither constructed with `durableLogDir` nor enabled live via `setDurableLog`, EB-567), when the
+   * namespace is unknown, when the namespace has no child log, when the
+   * child log has no segment offload installed, or for an illegal count.
+   */
+  reviseNamespaceDurableLogRetainLocalSegments(
+    namespace: string,
+    retainLocalSegments: number,
+    actor = 'system',
+  ): void {
+    assertValidActor(actor, 'reviseNamespaceDurableLogRetainLocalSegments');
+    validateNamespacePrefix(namespace);
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'reviseNamespaceDurableLogRetainLocalSegments requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (!this.namespaces.has(namespace)) {
+      throw new RangeError(`unknown namespace "${namespace}"`);
+    }
+    const child = this.namespaceLogs.get(namespace);
+    if (child === undefined) {
+      throw new RangeError(
+        `reviseNamespaceDurableLogRetainLocalSegments: namespace "${namespace}" was registered before the durable log was enabled and has no child log`,
+      );
+    }
+    const current = child.currentRetainLocalSegments();
+    if (current === undefined) {
+      throw new RangeError(
+        'reviseNamespaceDurableLogRetainLocalSegments requires EventBusOptions.durableLogSegmentOffload to be set: use setDurableLogSegmentOffload to enable offload live',
+      );
+    }
+    // Re-affirming the current count is a no-op: no retune, no audit.
+    if (retainLocalSegments === current) {
+      return;
+    }
+    // `retuneRetainLocalSegments` validates before moving anything, so
+    // an illegal value leaves the live count untouched.
+    const old = child.retuneRetainLocalSegments(retainLocalSegments);
+    this.auditSubscription({
+      action: 'durable_log_namespace_retain_local_segments_revised',
+      actor,
+      detail: {
+        namespace,
+        retainLocalSegments: retainLocalSegments === Infinity ? null : retainLocalSegments,
+        oldRetainLocalSegments: old === Infinity ? null : old,
       },
     });
   }

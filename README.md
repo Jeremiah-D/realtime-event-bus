@@ -1327,7 +1327,11 @@ library.
   nothing local and `Infinity` restores full retention; same gates (requires a durable log — constructed with `durableLogDir` or enabled live via `setDurableLog`, EB-567 —
   and a bus with `durableLogSegmentOffload`, constructed with it or enabled live via `setDurableLogSegmentOffload`, EB-571, follows to every namespace child log with offload installed, EB-579) and the
   same no-op rule, audited as `durable_log_retain_local_segments_revised` (`Infinity` recorded
-  as `null`), live value in `getStats().durableLog.retainLocalSegments`. Replace the offload client
+  as `null`), live value in `getStats().durableLog.retainLocalSegments`. Retune one namespace's
+  child log alone with `reviseNamespaceDurableLogRetainLocalSegments(namespace, n, actor?)` (EB-590):
+  only that tenant's retain count moves — the root log and every sibling namespace keep theirs — with
+  the same tightening/loosening, no-op, and audit rules, audited as
+  `durable_log_namespace_retain_local_segments_revised`. Replace the offload client
   live with `setDurableLogSegmentOffloadClient(s3, actor?)` (EB-399):
   only the transport moves — the key prefix, namespace,
   `retainLocalSegments`, readback-cache bounds, and segment rotation are
