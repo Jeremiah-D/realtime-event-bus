@@ -14,6 +14,12 @@
  * byte-identical to before. Pure read-only snapshot: no new method, no
  * new audit action, no doctor rule change — and counts only, so no key,
  * endpoint, or client material ever appears here.
+ *
+ * EB-587 extended the same row with the child log's segment view and
+ * retention counters (`topics` / `entries` / `segments` / `archived` /
+ * `bytes` / `retentionEvicted` / `keyTtlEvicted` / `corruptSegments`),
+ * so the expectations below track the full thirteen-field row; the
+ * offload counters themselves are unchanged.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -129,12 +135,40 @@ const offloadCounters = (log: DurableTopicLog) => {
   };
 };
 
-const ZERO_COUNTERS = {
+/** The eight segment/retention fields of a log's stats, as the snapshot reports them (EB-587). */
+const segmentCounts = (log: DurableTopicLog) => {
+  const s = log.stats();
+  return {
+    topics: s.topics,
+    entries: s.entries,
+    segments: s.segments,
+    archived: s.archived,
+    bytes: s.bytes,
+    retentionEvicted: s.retentionEvicted,
+    keyTtlEvicted: s.keyTtlEvicted,
+    corruptSegments: s.corruptSegments,
+  };
+};
+
+/** A namespace row whose child log never uploaded, failed, or read back. */
+const ZERO_OFFLOAD = {
   offloadUploaded: 0,
   offloadFailed: 0,
   s3Readbacks: 0,
   s3ReadbackBytes: 0,
   s3ReadbackCacheHits: 0,
+};
+
+const ZERO_COUNTERS = {
+  ...ZERO_OFFLOAD,
+  topics: 0,
+  entries: 0,
+  segments: {},
+  archived: 0,
+  bytes: 0,
+  retentionEvicted: 0,
+  keyTtlEvicted: 0,
+  corruptSegments: 0,
 };
 
 /** Appends 5 records to a log, then waits for the archive pass to seal the segment. */
@@ -196,8 +230,8 @@ test('child-log offload counts appear per namespace and mirror the child logs; t
   // Counters are stable once the trigger completes — no background pass
   // retries the root log's still-pending segment — so the snapshot must
   // match each child log's own stats exactly.
-  const expectedT1 = offloadCounters(childLog(bus, 't1'));
-  const expectedT2 = offloadCounters(childLog(bus, 't2'));
+  const expectedT1 = { ...offloadCounters(childLog(bus, 't1')), ...segmentCounts(childLog(bus, 't1')) };
+  const expectedT2 = { ...offloadCounters(childLog(bus, 't2')), ...segmentCounts(childLog(bus, 't2')) };
   const durableLog = bus.getStats().durableLog!;
   assert.deepEqual(durableLog.namespaces, { t1: expectedT1, t2: expectedT2 });
   assert.equal(durableLog.namespaces!.t1.offloadUploaded, 1);
@@ -234,13 +268,27 @@ test('no namespace registered: durableLog has no namespaces field', () => {
   assert.equal('namespaces' in durableLog, false);
 });
 
-test('a namespace child log with no offload reports all zeros', () => {
+test('a namespace child log with no offload reports zero offload counters', () => {
   const bus = new EventBus({ durableLogDir: freshDir() });
   bus.createNamespace('t1');
   bus.publish('t1/orders', { order: 1 });
   bus.publish('t1/orders', { order: 2 });
   const durableLog = bus.getStats().durableLog!;
-  assert.deepEqual(durableLog.namespaces, { t1: ZERO_COUNTERS });
+  // The five offload counters stay zero — the segment counts for the
+  // two published entries are live, and are covered by the EB-587 test
+  // file (a namespace child log with no offload still shows its segment
+  // counts), so this test no longer asserts the whole row.
+  assert.deepEqual(offloadCounters(childLog(bus, 't1')), ZERO_OFFLOAD);
+  assert.deepEqual(
+    {
+      offloadUploaded: durableLog.namespaces!.t1.offloadUploaded,
+      offloadFailed: durableLog.namespaces!.t1.offloadFailed,
+      s3Readbacks: durableLog.namespaces!.t1.s3Readbacks,
+      s3ReadbackBytes: durableLog.namespaces!.t1.s3ReadbackBytes,
+      s3ReadbackCacheHits: durableLog.namespaces!.t1.s3ReadbackCacheHits,
+    },
+    ZERO_OFFLOAD,
+  );
   assert.equal(durableLog.offloadUploaded, 0);
 });
 
@@ -255,11 +303,19 @@ test('the snapshot carries only counts — no keys, endpoints, or client materia
   bus.triggerAllNamespacesDurableLogOffload('ops-oncall');
   const durableLog = bus.getStats().durableLog!;
   assert.deepEqual(Object.keys(durableLog.namespaces!.t1).sort(), [
+    'archived',
+    'bytes',
+    'corruptSegments',
+    'entries',
+    'keyTtlEvicted',
     'offloadFailed',
     'offloadUploaded',
+    'retentionEvicted',
     's3ReadbackBytes',
     's3ReadbackCacheHits',
     's3Readbacks',
+    'segments',
+    'topics',
   ]);
   // A key names a remote object: it must never reach the snapshot.
   const json = JSON.stringify(durableLog.namespaces);

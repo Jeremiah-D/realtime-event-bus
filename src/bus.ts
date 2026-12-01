@@ -8668,6 +8668,12 @@ export interface BusStats {
      * counters already cover them. Counts only: no keys, endpoints,
      * or client material ever appears here. Absent when no namespace
      * is registered.
+     *
+     * Per-namespace segment and retention counts (EB-587): the same
+     * row also carries the child log's segment view and retention
+     * counters, so an operator can see which tenant is backing up or
+     * evicting without opening the root log's aggregates — the
+     * per-tenant half of the root `durableLog` row above.
      */
     namespaces?: Record<
       string,
@@ -8682,6 +8688,26 @@ export interface BusStats {
         s3ReadbackBytes: number;
         /** Readback reads served from the local readback cache. */
         s3ReadbackCacheHits: number;
+        /** Topics with at least one logged entry in the child log. */
+        topics: number;
+        /** Total logged entries across all topics in the child log. */
+        entries: number;
+        /**
+         * Per-topic segment view of the child log: live entries in
+         * the current segment, closed archived segment count, and
+         * archived entries — in first-seen order.
+         */
+        segments: Record<string, { live: number; segments: number; archived: number }>;
+        /** Total entries across all archived segments of the child log. */
+        archived: number;
+        /** Live-segment bytes across all topics of the child log. */
+        bytes: number;
+        /** Records evicted by time-based retention across compactions. */
+        retentionEvicted: number;
+        /** Keys evicted by per-key TTL across compactions. */
+        keyTtlEvicted: number;
+        /** Archived segments isolated by checksum verification. */
+        corruptSegments: number;
       }
     >;
   };
@@ -78438,6 +78464,11 @@ export class EventBus {
               // Plain-data copies of the child counters — the snapshot
               // never aliases live state, and no key, endpoint, or
               // client material is ever recorded here.
+              // Per-namespace segment and retention counts (EB-587):
+              // the same row also carries the child log's segment
+              // view and retention counters — the per-tenant half of
+              // the root row's spread above — so an operator can see
+              // which tenant is backing up or evicting.
               ...(this.namespaces.size === 0
                 ? {}
                 : {
@@ -78455,6 +78486,14 @@ export class EventBus {
                           s3Readbacks: childStats?.s3Readbacks ?? 0,
                           s3ReadbackBytes: childStats?.s3ReadbackBytes ?? 0,
                           s3ReadbackCacheHits: childStats?.s3ReadbackCacheHits ?? 0,
+                          topics: childStats?.topics ?? 0,
+                          entries: childStats?.entries ?? 0,
+                          segments: childStats?.segments ?? {},
+                          archived: childStats?.archived ?? 0,
+                          bytes: childStats?.bytes ?? 0,
+                          retentionEvicted: childStats?.retentionEvicted ?? 0,
+                          keyTtlEvicted: childStats?.keyTtlEvicted ?? 0,
+                          corruptSegments: childStats?.corruptSegments ?? 0,
                         };
                       }
                       return rows;
