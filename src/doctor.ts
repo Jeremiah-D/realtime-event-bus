@@ -359,6 +359,22 @@ function checkDurableLog(input: DoctorInput): HealthCheck {
   if (log.corruptSegments > 0) evidence.push(`${log.corruptSegments} corrupt segment(s) isolated by checksum (EB-94 sidecar)`);
   if (log.corruptArchives > 0) evidence.push(`${log.corruptArchives} corrupt archive(s)`);
   if (log.corruptLines > 0) evidence.push(`${log.corruptLines} malformed line(s) skipped`);
+  // EB-588: per-namespace durable-log faults are invisible in the root
+  // row — a tenant whose STS credentials expired (every offload failing)
+  // or whose child log has a corrupt segment would leave
+  // `exportBusHealth()` reporting healthy while that tenant is broken.
+  // Read the namespace rows EB-584/EB-587 already snapshot into
+  // `log.namespaces`: corrupt child segments fail like root ones,
+  // failed offloads warn. No new threshold: any count above zero reports.
+  const namespaces = log.namespaces ?? {};
+  const corruptNamespaces = Object.entries(namespaces).filter(([, row]) => row.corruptSegments > 0);
+  const failedOffloads = Object.entries(namespaces).filter(([, row]) => row.offloadFailed > 0);
+  for (const [prefix, row] of corruptNamespaces) {
+    evidence.push(`namespace "${prefix}": ${row.corruptSegments} corrupt segment(s)`);
+  }
+  for (const [prefix, row] of failedOffloads) {
+    evidence.push(`namespace "${prefix}": ${row.offloadFailed} failed offload(s)`);
+  }
   if (evidence.length === 0) {
     return {
       name: 'durable-log',
@@ -367,14 +383,29 @@ function checkDurableLog(input: DoctorInput): HealthCheck {
       suggestion: 'none',
     };
   }
-  const hard = log.corruptSegments > 0 || log.corruptArchives > 0;
+  const hard = log.corruptSegments > 0 || log.corruptArchives > 0 || corruptNamespaces.length > 0;
+  const suggestions: string[] = [];
+  if (log.corruptSegments > 0 || log.corruptArchives > 0) {
+    suggestions.push('investigate disk/hardware health: corrupt segments were skipped and their data is unavailable for replay — restore from backup if the data matters');
+  }
+  if (corruptNamespaces.length > 0) {
+    suggestions.push(
+      `locate the damaged segment(s) with verifyNamespaceDurableLogSegmentChain(${corruptNamespaces.map(([prefix]) => `"${prefix}"`).join(', ')}) (EB-578)`,
+    );
+  }
+  if (failedOffloads.length > 0) {
+    suggestions.push(
+      `check the STS credentials / bucket permissions for ${failedOffloads.map(([prefix]) => `"${prefix}"`).join(', ')} and compare getStats().durableLog.namespaces`,
+    );
+  }
+  if (suggestions.length === 0) {
+    suggestions.push('malformed lines were skipped during recovery; check the producer encoding if the count keeps growing');
+  }
   return {
     name: 'durable-log',
     status: hard ? 'fail' : 'warn',
     detail: `durable log integrity: ${evidence.join('; ')} (${log.entries} entries across ${log.topics} topic(s))`,
-    suggestion: hard
-      ? 'investigate disk/hardware health: corrupt segments were skipped and their data is unavailable for replay — restore from backup if the data matters'
-      : 'malformed lines were skipped during recovery; check the producer encoding if the count keeps growing',
+    suggestion: suggestions.join('; '),
   };
 }
 
