@@ -14,7 +14,15 @@ test('idle advancement fires after event-time silence', async () => {
   const t0 = Date.now();
   bus.publish('orders', { total: 10 }, { eventTime: t0 });
   await flush();
-  assert.equal(events.length, 0);
+  // The idle window is 30ms of wall-clock silence. Under load the loop
+  // can stall past it before this flush resolves, and firing then is
+  // correct (genuine silence elapsed) — so only assert "not yet fired"
+  // while the window is still open. The 30ms threshold itself is
+  // unchanged; this conditions the assertion on its own premise instead
+  // of assuming one setImmediate resolves within 30ms.
+  if (Date.now() - t0 < 30) {
+    assert.equal(events.length, 0);
+  }
   await sleep(120);
   await flush();
   assert.equal(events.length, 1);
