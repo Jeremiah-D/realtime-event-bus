@@ -19574,6 +19574,17 @@ export class EventBus {
    */
   private durableLogSegmentRotation?: SegmentRotationOptions;
   /**
+   * Per-namespace segment-rotation overrides (EB-591) — the triggers
+   * `reviseNamespaceDurableLogSegmentRotation` stored for one
+   * namespace's child log, so a namespace deleted and re-registered
+   * re-opens with its stored divergence instead of the bus triggers
+   * (along EB-388's per-topic max-age overrides). A full
+   * `setDurableLogSegmentRotation` clears this map: the global move
+   * resets per-namespace divergence. Live-only — a restart restores
+   * the construction-time triggers.
+   */
+  private namespaceDurableLogSegmentRotation = new Map<string, SegmentRotationOptions>();
+  /**
    * `durableLogEncryptor` as configured — namespace child logs (EB-52)
    * seal with the same encryptor as the root log; kept in sync by
    * `setDurableLogEncryptor` (EB-568).
@@ -26199,7 +26210,11 @@ export class EventBus {
    * `from` with both triggers `null`), so rotation-policy
    * changes stay attributable. A namespace registered after the
    * revision opens its child log with the live bus triggers, like
-   * every other durable-log option.
+   * every other durable-log option. A full revision also clears any
+   * per-namespace rotation overrides stored by
+   * `reviseNamespaceDurableLogSegmentRotation` (EB-591): the global
+   * move resets per-namespace divergence, which must then be revised
+   * again namespace by namespace.
    *
    * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
    * retune and throws `RangeError` — unlike the construction-time
@@ -26254,6 +26269,11 @@ export class EventBus {
         child.installSegmentRotation(patch);
       }
       this.durableLogSegmentRotation = installed;
+      // EB-591: a global move resets per-namespace divergence (the
+      // map can only be non-empty when rotation is already
+      // configured, so this is a no-op on a first enable — kept for
+      // uniformity with the revision branch below).
+      this.namespaceDurableLogSegmentRotation.clear();
       this.auditSubscription({
         action: 'durable_log_segment_rotation_revised',
         actor,
@@ -26282,10 +26302,151 @@ export class EventBus {
       child.setSegmentRotation(patch);
     }
     this.durableLogSegmentRotation = merged;
+    // EB-591: the global move resets per-namespace divergence — every
+    // stored override is dropped, so a namespace deleted and
+    // re-registered afterwards re-opens with the new bus triggers.
+    this.namespaceDurableLogSegmentRotation.clear();
     this.auditSubscription({
       action: 'durable_log_segment_rotation_revised',
       actor,
       detail: { from: triggers(current), to: triggers(merged) },
+    });
+  }
+
+  /**
+   * (EB-591): `reviseNamespaceDurableLogSegmentRotation(namespace, patch, actor?)`
+   * retunes one namespace's durable-log segment-rotation triggers live
+   * — when that namespace's child log closes and archives its live
+   * segment (see `EventBusOptions.durableLogSegmentRotation`) — without
+   * moving the root log or any sibling namespace, so a hot tenant can
+   * cut small segments (fast sealing, fast archiving, small replay
+   * units) while a cold tenant keeps large ones (few archives, few
+   * manifest writes) on the same bus.
+   *
+   * A partial revision: only the fields `patch` provides move, the
+   * rest keep their live values. Passing a field as `undefined` clears
+   * that trigger — the merged triggers must still hold at least one,
+   * else `RangeError`. Only that child log's triggers move — the
+   * segment-archiving and offload configuration is untouched, the root
+   * log and every sibling namespace keep their live triggers exactly
+   * as they were, and the in-flight live segment keeps its original
+   * start time and counted entries (no recount, no immediate
+   * rotation). The new triggers govern from the next append of that
+   * namespace's topics: tightening `maxEntriesPerSegment` below the
+   * current segment's entry count rotates on that next append, and
+   * `maxSegmentAgeMs` is judged on record timestamps (the bus clock).
+   * The revision is stored as a per-namespace override, so a namespace
+   * deleted and re-registered re-opens its child log with the stored
+   * triggers (along EB-388's per-topic max-age overrides); a full
+   * `setDurableLogSegmentRotation` clears every stored override — the
+   * global move resets per-namespace divergence. It is recorded in the
+   * subscription audit log as
+   * `durable_log_namespace_segment_rotation_revised` (with the
+   * namespace and the previous and new triggers in `detail`, `null`
+   * when unset), so per-tenant rotation-policy changes stay
+   * attributable.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
+   * retune and throws `RangeError` — unlike the construction-time
+   * option, which is silently ignored without a dir, a revision
+   * explicitly refuses. A namespace that was never registered refuses
+   * likewise (`unknown namespace`), and a namespace registered before
+   * the durable log was enabled has no child log — its topics fell back
+   * to the root log, which the full revision (EB-355) already covers —
+   * so it refuses rather than retuning the root log. A child log
+   * without rotation configured refuses with `RangeError`: enable
+   * rotation first with `setDurableLogSegmentRotation` (EB-566) — the
+   * single-namespace revision never installs rotation on its own. An illegal value
+   * throws `RangeError` with the live triggers and the audit log
+   * untouched: validation reuses the construction-time rule
+   * (`resolveSegmentRotationOptions`: at least one trigger, a
+   * positive-integer entry budget, a positive-finite age budget).
+   * A revision identical to the current triggers — or a patch with
+   * neither field — is a no-op with no audit.
+   *
+   * Orthogonal to EB-355/566 (those retune the triggers on the root
+   * log and every namespace child log at once — this one namespace's
+   * child log alone; the same triggers at a different granularity),
+   * to EB-572/575 (those trigger a manual rotation / archive — this
+   * retunes the triggers that close segments), to EB-586/590 (those
+   * revise one namespace's offload knob / retain count — this its
+   * rotation triggers; the same single-namespace granularity on a
+   * different mechanism), and to EB-587 (that counts snapshot
+   * segments — this the live rotation triggers).
+   *
+   * Throws `RangeError` for a bad actor, for an invalid namespace
+   * prefix, when the bus has no durable log (neither constructed with `durableLogDir` nor enabled live via `setDurableLog`, EB-567), when the
+   * namespace is unknown, when the namespace has no child log, when
+   * the child log has no segment rotation configured, or for an
+   * illegal trigger.
+   */
+  reviseNamespaceDurableLogSegmentRotation(
+    namespace: string,
+    patch: SegmentRotationOptions,
+    actor = 'system',
+  ): void {
+    assertValidActor(actor, 'reviseNamespaceDurableLogSegmentRotation');
+    validateNamespacePrefix(namespace);
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'reviseNamespaceDurableLogSegmentRotation requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (!this.namespaces.has(namespace)) {
+      throw new RangeError(`unknown namespace "${namespace}"`);
+    }
+    const child = this.namespaceLogs.get(namespace);
+    if (child === undefined) {
+      throw new RangeError(
+        `reviseNamespaceDurableLogSegmentRotation: namespace "${namespace}" was registered before the durable log was enabled and has no child log`,
+      );
+    }
+    const current = child.currentSegmentRotation();
+    if (current === undefined) {
+      throw new RangeError(
+        'reviseNamespaceDurableLogSegmentRotation requires EventBusOptions.durableLogSegmentRotation to be set: enable rotation live with setDurableLogSegmentRotation',
+      );
+    }
+    // Nothing to revise: no-op, no audit. An explicitly `undefined`
+    // field is a clear, not an absence (hence the `in` checks).
+    if (!('maxEntriesPerSegment' in patch) && !('maxSegmentAgeMs' in patch)) {
+      return;
+    }
+    const triggers = (t: SegmentRotationOptions) => ({
+      maxEntriesPerSegment: t.maxEntriesPerSegment ?? null,
+      maxSegmentAgeMs: t.maxSegmentAgeMs ?? null,
+    });
+    const merged: SegmentRotationOptions = { ...current, ...patch };
+    if (merged.maxEntriesPerSegment === undefined && merged.maxSegmentAgeMs === undefined) {
+      throw new RangeError(
+        'reviseNamespaceDurableLogSegmentRotation needs at least one of maxEntriesPerSegment / maxSegmentAgeMs',
+      );
+    }
+    // Re-affirming the current triggers is a no-op: no retune, no audit.
+    if (
+      merged.maxEntriesPerSegment === current.maxEntriesPerSegment &&
+      merged.maxSegmentAgeMs === current.maxSegmentAgeMs
+    ) {
+      return;
+    }
+    // `setSegmentRotation` validates before moving anything, so an
+    // illegal value leaves the live triggers untouched.
+    child.setSegmentRotation(patch);
+    // Store the resolved triggers (undefined fields stripped by the
+    // log layer) so a re-registered namespace re-opens with them.
+    this.namespaceDurableLogSegmentRotation.set(
+      namespace,
+      child.currentSegmentRotation() as SegmentRotationOptions,
+    );
+    this.auditSubscription({
+      action: 'durable_log_namespace_segment_rotation_revised',
+      actor,
+      detail: {
+        namespace,
+        from: triggers(current),
+        to: triggers(merged),
+      },
     });
   }
 
@@ -37491,7 +37652,11 @@ export class EventBus {
         publishDedupMaxEntries: this.durableLogPublishDedupMaxEntries,
         now: this.now,
         keyCompaction: this.durableLogKeyCompaction,
-        segmentRotation: this.durableLogSegmentRotation,
+        // EB-591: a namespace deleted and re-registered re-opens its
+        // child log with its stored per-namespace rotation triggers
+        // instead of the bus triggers.
+        segmentRotation:
+          this.namespaceDurableLogSegmentRotation.get(prefix) ?? this.durableLogSegmentRotation,
         encryptor: this.durableLogEncryptor,
         // EB-579: a namespace registered after offload was installed
         // (live via `setDurableLogSegmentOffload`, or at construction

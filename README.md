@@ -1027,7 +1027,16 @@ library.
   pre-existing live file becomes the new segment's first segment, so
   the next append is judged against the real stored entry count and
   first record, and a first enable audits `from` with both triggers
-  `null`.
+  `null`. Retune one namespace's child log alone with
+  `reviseNamespaceDurableLogSegmentRotation(namespace, patch, actor?)`
+  (EB-591): only that namespace's triggers move — the root log and
+  every sibling namespace keep theirs (a hot tenant can cut small
+  segments while a cold tenant keeps large ones); the revision is
+  stored as a per-namespace override, so a namespace deleted and
+  re-registered re-opens with its stored triggers, while a full
+  `setDurableLogSegmentRotation` clears every stored override. A child
+  log without rotation configured refuses — enable rotation first with
+  `setDurableLogSegmentRotation` (EB-566).
   Corrupt log lines are skipped and counted
   (`getStats().durableLog.corruptLines`), never fatal; payloads
   `JSON.stringify` cannot represent are delivered live but skipped by the
