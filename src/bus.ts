@@ -33,6 +33,7 @@ import { validateRetryLadder, RetryLadder, type RetryLadderTimer, type RetryLadd
 import { validateRedeliveryBackoff, RedeliveryBackoff, type RedeliveryBackoffConfig, type NormalizedRedeliveryBackoffConfig, type RedeliveryBackoffTimer } from './redelivery-backoff.ts';
 import {
   validateAdmissionWebhookOptions,
+  warmAdmissionWebhookWorker,
   decideAdmission,
   type AdmissionWebhookOptions,
   type AdmissionWebhookRequest,
@@ -19979,6 +19980,12 @@ export class EventBus {
     // URL, timeout, or failure mode must never half-wire a bus.
     validateAdmissionWebhookOptions(options?.admissionWebhook, 'EventBus');
     this.admissionWebhook = options?.admissionWebhook;
+    if (options?.admissionWebhook !== undefined) {
+      // Warm the shared admission worker now (EB-591 flake fix): the
+      // first publish must not pay isolate startup against its
+      // timeout budget.
+      warmAdmissionWebhookWorker();
+    }
     // Publish-side adaptive sampling (EB-38): the random source is
     // validated fail-fast — a non-function must never half-arm a bus —
     // and defaults to Math.random. The injected source owns the [0, 1)
@@ -33460,8 +33467,9 @@ export class EventBus {
    * next decision POSTs to the new endpoint — publishes from before
    * the enable were never checked and are not re-judged — while a
    * decision already dispatched keeps the URL and timeout it started
-   * with (the worker is spawned per call with the URL in its worker
-   * data). `null` on a never-enabled bus is a silent no-op with no
+   * with (the URL travels with each decision request to the shared
+   * admission worker, so a repoint mid-decision cannot retarget it).
+   * `null` on a never-enabled bus is a silent no-op with no
    * audit (along EB-540). The enable is live-only: a restart restores
    * the unconfigured state. Audited like any revision, with
    * `oldTimeoutMs` / `oldFailureMode` `null` (there was no live hook
@@ -33552,6 +33560,10 @@ export class EventBus {
         ...merged,
         ...(merged.headers === undefined ? {} : { headers: { ...merged.headers } }),
       };
+      // Warm the shared admission worker now (EB-591 flake fix): the
+      // first publish after the enable must not pay isolate startup
+      // against its timeout budget.
+      warmAdmissionWebhookWorker();
       this.auditSubscription({
         action: 'admission_webhook_revised',
         actor: 'system',
@@ -33609,6 +33621,9 @@ export class EventBus {
       ...merged,
       ...(merged.headers === undefined ? {} : { headers: { ...merged.headers } }),
     };
+    // Keep the shared admission worker warm (EB-591 flake fix): a
+    // revision must not leave the next decision to pay a cold start.
+    warmAdmissionWebhookWorker();
     this.auditSubscription({
       action: 'admission_webhook_revised',
       actor: 'system',
@@ -33632,10 +33647,10 @@ export class EventBus {
    * headers keep their live values, and the admission check reads the
    * live field on every publish, so the new endpoint governs from the
    * next `decideAdmission` call. A decision already dispatched keeps
-   * the URL it started with: the worker is spawned per call with the
-   * URL in its worker data, so a repoint mid-decision cannot retarget
-   * it. No connection or timer is rebuilt — the decision worker is
-   * per-call by construction.
+   * the URL it started with: the URL travels with each decision
+   * request to the shared admission worker, so a repoint mid-decision
+   * cannot retarget it. No connection or timer is rebuilt — the shared
+   * worker keeps serving; only the URL on the next request moves.
    *
    * Fail-closed: a bus that never enabled `admissionWebhook`, a
    * closed bus, an illegal actor, and an illegal URL all throw
