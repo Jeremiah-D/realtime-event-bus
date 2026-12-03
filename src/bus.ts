@@ -79006,6 +79006,7 @@ export class EventBus {
       groupLagThresholdFor: this.groupLagThresholdForFn,
       consumerGroups: stats.consumerGroups,
       namespaces: stats.namespaces,
+      namespaceQuotas: stats.namespaceQuotas,
       durableLog: stats.durableLog,
     };
   }

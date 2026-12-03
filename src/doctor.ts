@@ -17,7 +17,7 @@
  * status is `healthy` when all checks pass, `degraded` when any check
  * warns, `critical` when any check fails.
  */
-import type { BusStats } from './bus.ts';
+import type { BusStats, TenantQuotaUsage } from './bus.ts';
 import type { GroupLagStat } from './grouplag.ts';
 
 /** Overall bus health grade. */
@@ -112,6 +112,12 @@ export interface DoctorInput {
   groupLagThresholdFor: (groupId: string) => number;
   consumerGroups: BusStats['consumerGroups'];
   namespaces?: BusStats['namespaces'];
+  /**
+   * Per-rule tenant-quota usage vs. limit (EB-162), in registration
+   * order. Absent on snapshots taken before EB-592 wired it through —
+   * treated exactly like "no quotas configured".
+   */
+  namespaceQuotas?: BusStats['namespaceQuotas'];
   durableLog?: BusStats['durableLog'];
 }
 
@@ -345,6 +351,74 @@ function checkNamespaces(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkTenantQuotas(input: DoctorInput): HealthCheck {
+  const quotas = input.namespaceQuotas ?? [];
+  if (quotas.length === 0) {
+    return {
+      name: 'tenant-quotas',
+      status: 'pass',
+      detail: 'no namespace tenant quotas configured',
+      suggestion: 'none',
+    };
+  }
+  // EB-592: grade on current-window usage only. Lifetime sheds and
+  // warnings are evidence in the detail, never the grade — a warn must
+  // clear once usage drops back under the thresholds, so a tenant that
+  // shed once last week does not warn forever.
+  const atHard: TenantQuotaUsage[] = [];
+  const atSoft: TenantQuotaUsage[] = [];
+  for (const q of quotas) {
+    const overHard =
+      (q.messageLimit !== undefined && q.usedMessages >= q.messageLimit) ||
+      (q.byteLimit !== undefined && q.usedBytes >= q.byteLimit);
+    if (overHard) {
+      atHard.push(q);
+      continue;
+    }
+    const overSoft =
+      (q.softMessages !== undefined && q.usedMessages >= q.softMessages) ||
+      (q.softBytes !== undefined && q.usedBytes >= q.softBytes);
+    if (overSoft) atSoft.push(q);
+  }
+  if (atHard.length === 0 && atSoft.length === 0) {
+    return {
+      name: 'tenant-quotas',
+      status: 'pass',
+      detail: `${quotas.length} namespace tenant quota(s), all within soft and hard limits`,
+      suggestion: 'none',
+    };
+  }
+  const describe = (q: TenantQuotaUsage): string => {
+    const messages =
+      q.messageLimit !== undefined
+        ? `${q.usedMessages}/${q.messageLimit} messages`
+        : `${q.usedMessages} messages (no message limit)`;
+    const bytes =
+      q.byteLimit !== undefined
+        ? `${q.usedBytes}/${q.byteLimit} bytes`
+        : `${q.usedBytes} bytes (no byte limit)`;
+    return `namespace "${q.namespace}" pattern "${q.pattern}": ${messages}, ${bytes}, ${q.sheds} shed(s), ${q.warnings} warning(s) lifetime`;
+  };
+  const parts: string[] = [];
+  if (atHard.length > 0) {
+    parts.push(
+      `${atHard.length} tenant quota(s) at the hard limit (publishes are being shed): ${atHard.map(describe).join('; ')}`,
+    );
+  }
+  if (atSoft.length > 0) {
+    parts.push(
+      `${atSoft.length} tenant quota(s) at the soft threshold (shedding starts at the hard limit): ${atSoft.map(describe).join('; ')}`,
+    );
+  }
+  return {
+    name: 'tenant-quotas',
+    status: 'warn',
+    detail: parts.join('; '),
+    suggestion:
+      'raise the limit with setNamespaceQuota (or remove the rule with clearNamespaceQuota) and compare getStats().namespaceQuotas',
+  };
+}
+
 function checkDurableLog(input: DoctorInput): HealthCheck {
   const log = input.durableLog;
   if (log === undefined) {
@@ -459,6 +533,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkConsumerGroupLag(input),
     checkTopicAliases(input),
     checkNamespaces(input),
+    checkTenantQuotas(input),
     checkDurableLog(input),
     checkPartitionCoverage(input),
   ];
