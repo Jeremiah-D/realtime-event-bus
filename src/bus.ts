@@ -21091,12 +21091,19 @@ export class EventBus {
    * publish, including `publishAtomic` commit-phase entries (checked
    * in the shadow admission, recorded at commit).
    *
+   * The install is recorded in the subscription audit log as
+   * `tenant_quota_set` (EB-593; with the new limits and the replaced
+   * rule's limits as `previous`, `null` on first install), so quota
+   * policy changes stay attributable. Only the limits are recorded —
+   * never usage, payloads, or keys.
+   *
    * Throws `RangeError` when `namespace` / `pattern` is empty, when
    * `windowMs` is not a positive finite number, when a limit is not a
    * non-negative finite number (message counts must be integers), or
    * when no limit/threshold is set at all.
    */
-  setNamespaceQuota(namespace: string, pattern: string, options: TenantQuotaOptions): void {
+  setNamespaceQuota(namespace: string, pattern: string, options: TenantQuotaOptions, actor = 'system'): void {
+    assertValidActor(actor, 'setNamespaceQuota');
     if (typeof namespace !== 'string' || namespace.length === 0) {
       throw new RangeError('setNamespaceQuota: namespace must be a non-empty string');
     }
@@ -21133,6 +21140,16 @@ export class EventBus {
     }
     const key = `${namespace}\0${pattern}`;
     const existing = this.tenantQuotaRules.get(key);
+    const previous =
+      existing === undefined
+        ? null
+        : {
+            ...(existing.messageLimit === undefined ? {} : { messageLimit: existing.messageLimit }),
+            ...(existing.byteLimit === undefined ? {} : { byteLimit: existing.byteLimit }),
+            ...(existing.softMessages === undefined ? {} : { softMessages: existing.softMessages }),
+            ...(existing.softBytes === undefined ? {} : { softBytes: existing.softBytes }),
+            windowMs: existing.windowMs,
+          };
     this.tenantQuotaRules.set(key, {
       namespace,
       pattern,
@@ -21149,16 +21166,51 @@ export class EventBus {
       sheds: existing?.sheds ?? 0,
       warnings: existing?.warnings ?? 0,
     });
+    this.auditSubscription({
+      action: 'tenant_quota_set',
+      actor,
+      detail: {
+        namespace,
+        pattern,
+        ...(opts.messageLimit === undefined ? {} : { messageLimit: opts.messageLimit }),
+        ...(opts.byteLimit === undefined ? {} : { byteLimit: opts.byteLimit }),
+        ...(opts.softMessages === undefined ? {} : { softMessages: opts.softMessages }),
+        ...(opts.softBytes === undefined ? {} : { softBytes: opts.softBytes }),
+        windowMs,
+        previous,
+      },
+    });
   }
 
   /**
    * Removes the tenant quota previously registered for
    * `(namespace, pattern)` (see `setNamespaceQuota`). Returns true when
    * a rule existed and was removed; its accumulated usage is dropped
-   * with it.
+   * with it. The removal is recorded in the subscription audit log as
+   * `tenant_quota_cleared` (EB-593; with the removed rule's limits in
+   * `detail`); clearing a `(namespace, pattern)` with no rule returns
+   * false with no audit.
    */
-  clearNamespaceQuota(namespace: string, pattern: string): boolean {
-    return this.tenantQuotaRules.delete(`${namespace}\0${pattern}`);
+  clearNamespaceQuota(namespace: string, pattern: string, actor = 'system'): boolean {
+    assertValidActor(actor, 'clearNamespaceQuota');
+    const key = `${namespace}\0${pattern}`;
+    const existing = this.tenantQuotaRules.get(key);
+    if (existing === undefined) return false;
+    this.tenantQuotaRules.delete(key);
+    this.auditSubscription({
+      action: 'tenant_quota_cleared',
+      actor,
+      detail: {
+        namespace,
+        pattern,
+        ...(existing.messageLimit === undefined ? {} : { messageLimit: existing.messageLimit }),
+        ...(existing.byteLimit === undefined ? {} : { byteLimit: existing.byteLimit }),
+        ...(existing.softMessages === undefined ? {} : { softMessages: existing.softMessages }),
+        ...(existing.softBytes === undefined ? {} : { softBytes: existing.softBytes }),
+        windowMs: existing.windowMs,
+      },
+    });
+    return true;
   }
 
   /**

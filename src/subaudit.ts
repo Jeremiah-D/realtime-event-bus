@@ -207,6 +207,8 @@ export type SubscriptionAuditAction =
   | 'client_pressure'
   | 'client_pressure_recovered'
   | 'tenant_quota_warning'
+  | 'tenant_quota_set'
+  | 'tenant_quota_cleared'
   | 'bridge_unhealthy'
   | 'bridge_recovered'
   | 'mirror_throttled'
@@ -792,6 +794,15 @@ export type SubscriptionAuditAction =
  *   tenant quota (EB-162) reached its soft threshold; latched per
  *   excursion (the `topic` field carries the concrete topic that
  *   crossed the threshold)
+ * - `tenant_quota_set`: `{ namespace, pattern, messageLimit?,
+ *   byteLimit?, softMessages?, softBytes?, windowMs, previous: { messageLimit?,
+ *   byteLimit?, softMessages?, softBytes?, windowMs } | null }` — a namespace
+ *   tenant quota was installed or replaced live (EB-593); `previous` is the
+ *   replaced rule's limits, or `null` on first install — usage buckets, sheds,
+ *   and warnings carry over on replacement, so only the limits are recorded
+ * - `tenant_quota_cleared`: `{ namespace, pattern, messageLimit?,
+ *   byteLimit?, softMessages?, softBytes?, windowMs }` — a namespace tenant
+ *   quota was removed live (EB-593); the detail is the removed rule's limits
  * - `durable_log_namespace_segment_rotation_revised`: `{ namespace, from: { maxEntriesPerSegment, maxSegmentAgeMs }, to: { maxEntriesPerSegment, maxSegmentAgeMs } }` (`null` when a trigger is unset) — one namespace's durable-log segment-rotation triggers were revised live (EB-591; the single-namespace twin of `setDurableLogSegmentRotation`, EB-355/566 — only that namespace's child log moves, so one tenant can cut small segments for fast sealing and archiving while another keeps large ones without restarting the bus and without moving the root log or any sibling namespace; only the triggers move — the segment-archiving and offload configuration is untouched, and the in-flight live segment keeps its original start time and counted entries, so the new triggers govern from the next append of that namespace's topics (a tightened entry budget rotates on that next append, the age budget is judged on record timestamps); a partial revision — only the fields provided move, passing a field as `undefined` clears that trigger as long as at least one remains; the revision is stored as a per-namespace override, so a namespace deleted and re-registered re-opens with the stored triggers, while a full `setDurableLogSegmentRotation` clears every stored override (the global move resets per-namespace divergence); only a bus with a durable log can be revised — a bus without one (neither `durableLogDir` at construction nor `setDurableLog` live, EB-567) refuses with `RangeError`, since it holds no durable log at all (unlike the construction-time option, which is silently ignored without a dir); a namespace that was never registered refuses likewise (`unknown namespace`), and a namespace registered before the durable log was enabled has no child log — its topics fell back to the root log, which the full revision (EB-355) already covers — so it refuses rather than retuning the root log; a child log without rotation configured refuses with `RangeError`, since rotation must be enabled first — enable it live with `setDurableLogSegmentRotation` (EB-566) — the single-namespace revision never installs rotation on its own; the new triggers reuse the construction-time validation (at least one trigger, a positive-integer entry budget, a positive-finite age budget), so a failed call leaves the live triggers untouched; a revision identical to the current triggers, or a patch with neither field, is a no-op with no audit; the revision is live-only — a restart restores the construction-time triggers; the root log and every sibling namespace keep their live triggers exactly as they were; only the namespace and the two trigger sets are recorded — never a key, an endpoint, or a credential)
  * - `bridge_unhealthy`: `{ transport, consecutiveFailures,
  *   lastProbeAt? }` — the bridge transport health monitor (EB-168)
@@ -1002,6 +1013,8 @@ const ALL_ACTIONS: ReadonlySet<string> = new Set<string>([
   'client_pressure',
   'client_pressure_recovered',
   'tenant_quota_warning',
+  'tenant_quota_set',
+  'tenant_quota_cleared',
   'bridge_unhealthy',
   'bridge_recovered',
   'mirror_throttled',
