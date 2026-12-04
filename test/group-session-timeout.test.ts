@@ -126,9 +126,13 @@ describe('consumer-group static member session timeout live revision (EB-347)', 
     assert.equal(bus.getGroupSessionTimeout('g', 't', 'i1'), 60);
 
     m1.unsubscribe();
-    await flush();
+    // Assert synchronously: unsubscribe arms the 60ms limbo timer in
+    // the same tick, so no timer can have fired yet — unlike awaiting a
+    // setImmediate first, which under full-suite load can stall past the
+    // 60ms window and let the slot expire before the check (EB-601).
     assert.equal(events.length, 0, 'no rebalance while the slot is held');
     assert.deepEqual(bus.getGroupMembers('g', 't'), ['i1', m2.id]);
+    await flush();
 
     // The old timeout was 5000ms: had the revision not applied, the slot
     // would still be held after 150ms. The revised 60ms window expires it.
@@ -219,7 +223,11 @@ describe('consumer-group static member session timeout live revision (EB-347)', 
 
     bus.setGroupSessionTimeout('g', 't', 'i1', 300);
     m1.unsubscribe();
-    await flush();
+    // Assert synchronously, and rejoin synchronously: unsubscribe arms
+    // the 300ms limbo timer in the same tick, and the reclaim path is
+    // synchronous too — awaiting a setImmediate first can stall past the
+    // 300ms window under full-suite load and let the slot expire before
+    // the rejoin lands (EB-601).
     assert.deepEqual(bus.getGroupMembers('g', 't'), ['i1', m2.id]);
 
     // Rejoin inside the window without passing sessionTimeoutMs: the

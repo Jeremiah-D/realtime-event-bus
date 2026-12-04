@@ -29,9 +29,13 @@ describe('consumer-group static session-timeout group default live revision (EB-
 
     m1.unsubscribe();
     n1.unsubscribe();
-    await flush();
+    // Assert synchronously: unsubscribe arms the 60ms limbo timer in
+    // the same tick, so no timer can have fired yet — unlike awaiting a
+    // setImmediate first, which under full-suite load can stall past the
+    // 60ms window and let the slot expire before the check (EB-601).
     assert.deepEqual(bus.getGroupMembers('g', 't'), ['i1', m2.id]);
     assert.deepEqual(bus.getGroupMembers('h', 't'), ['j1', n2.id]);
+    await flush();
 
     // The 60ms group default expires the slot; the 30s module default
     // still holds its slot after 150ms.
@@ -100,7 +104,10 @@ describe('consumer-group static session-timeout group default live revision (EB-
     // per-instance value: a rejoin keeps 300.
     bus.setGroupDefaultSessionTimeout('g', 't', 60);
     m1.unsubscribe();
-    await flush();
+    // Rejoin synchronously: unsubscribe arms the 300ms limbo timer in
+    // the same tick, and the reclaim path is synchronous too — awaiting a
+    // setImmediate first can stall past the 300ms window under full-suite
+    // load and let the slot expire before the rejoin lands (EB-601).
     const m1b = bus.subscribeToGroup('g', 't', () => {}, {
       instanceId: 'i1',
       onRebalance,
