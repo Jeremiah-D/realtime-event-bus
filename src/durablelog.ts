@@ -2223,6 +2223,15 @@ export class DurableTopicLog {
   }
 
   /**
+   * The live time-based retention bound — the value `setMaxAgeMs` last
+   * installed (`undefined` means count-only retention). Read by the bus
+   * (EB-606) to observe one namespace child log's bound.
+   */
+  currentMaxAgeMs(): number | undefined {
+    return this.maxAgeMs;
+  }
+
+  /**
    * Changes the per-topic time-based retention bound for one exact
    * topic at runtime (EB-388). Pass `undefined` to clear the topic's
    * override and fall back to the live bus-global `maxAgeMs`, the same

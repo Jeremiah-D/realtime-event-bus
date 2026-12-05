@@ -19543,7 +19543,8 @@ export class EventBus {
   /**
    * `durableLogMaxAgeMs` as configured — namespace child logs (EB-52)
    * open with the same time-based retention bound as the root log; kept
-   * in sync by `setDurableLogMaxAgeMs`.
+   * in sync by `setDurableLogMaxAgeMs`, except a namespace with a stored
+   * per-namespace override (EB-606), which keeps its own bound instead.
    */
   private durableLogMaxAgeMs?: number;
   /**
@@ -19584,6 +19585,19 @@ export class EventBus {
    * the construction-time triggers.
    */
   private namespaceDurableLogSegmentRotation = new Map<string, SegmentRotationOptions>();
+  /**
+   * Per-namespace durable-log age-retention overrides (EB-606) — the
+   * bound `reviseNamespaceDurableLogMaxAgeMs` stored for one
+   * namespace's child log, so a namespace deleted and re-registered
+   * re-opens with its stored divergence instead of the bus bound
+   * (along EB-388's per-topic max-age overrides and EB-591's
+   * per-namespace rotation overrides). A full
+   * `setDurableLogMaxAgeMs` does NOT clear this map: an overridden
+   * namespace keeps its bound against later global moves — the
+   * override pins it, like a per-topic override under EB-388.
+   * Live-only — a restart restores the construction-time bound.
+   */
+  private namespaceDurableLogMaxAgeMs = new Map<string, number>();
   /**
    * `durableLogEncryptor` as configured — namespace child logs (EB-52)
    * seal with the same encryptor as the root log; kept in sync by
@@ -25866,7 +25880,9 @@ export class EventBus {
    * (EB-85): records older than `now - maxAgeMs` (bus clock) are evicted
    * at the next compact of each topic. Pass `undefined` to clear the age
    * bound and return to count-only retention. The change applies to the
-   * root log and every namespace child log, and is recorded in the
+   * root log and every namespace child log — except a namespace with a
+   * stored per-namespace override (EB-606), which keeps its bound
+   * against this global move — and is recorded in the
    * subscription audit log as `retention_updated` (with the previous and
    * new bound in `detail`), so retention policy changes stay attributable.
    * Throws `RangeError` for a bad actor, for a non-positive-finite
@@ -25879,7 +25895,12 @@ export class EventBus {
       throw new RangeError('setDurableLogMaxAgeMs requires EventBusOptions.durableLogDir to be set');
     }
     const previous = log.setMaxAgeMs(maxAgeMs);
-    for (const child of this.namespaceLogs.values()) child.setMaxAgeMs(maxAgeMs);
+    for (const [prefix, child] of this.namespaceLogs) {
+      // EB-606: a namespace with a stored per-namespace override keeps
+      // its bound — the override pins it against later global moves
+      // (along EB-388's per-topic overrides).
+      if (!this.namespaceDurableLogMaxAgeMs.has(prefix)) child.setMaxAgeMs(maxAgeMs);
+    }
     this.durableLogMaxAgeMs = maxAgeMs;
     this.auditSubscription({
       action: 'retention_updated',
@@ -26498,6 +26519,128 @@ export class EventBus {
         namespace,
         from: triggers(current),
         to: triggers(merged),
+      },
+    });
+  }
+
+  /**
+   * (EB-606): `reviseNamespaceDurableLogMaxAgeMs(namespace, maxAgeMs, actor?)`
+   * retunes one namespace's durable-log time-based retention bound live
+   * — records older than `now - maxAgeMs` (bus clock) are evicted at
+   * that namespace's child log's next compact — without moving the
+   * root log or any sibling namespace, so a cold tenant can keep
+   * history longer (or a hot tenant shorter) on the same bus.
+   *
+   * Only that child log's age bound moves — the entry-count and byte
+   * bounds, segment rotation, offload configuration, and per-topic
+   * overrides are untouched, and the root log and every sibling
+   * namespace keep their live bounds exactly as they were, and the
+   * records already persisted are retained, never cleared or
+   * rewritten. The new bound governs from the next compact of that
+   * namespace's topics: tightening it does not force an immediate
+   * compact (the next append past twice the entry budget rewrites the
+   * file down to the newest records within the new window), while
+   * loosening it simply allows more history. Seq-0 delayed-delivery
+   * schedule records are timer intents and never age out, under an
+   * override exactly as under the global bound. Pass `undefined` to
+   * clear the namespace's override and fall back to the live
+   * bus-global value, the same clear semantic as
+   * `setDurableLogMaxAgeMs`.
+   *
+   * The revision is stored as a per-namespace override, so a namespace
+   * deleted and re-registered re-opens its child log with the stored
+   * bound (along EB-388's per-topic max-age overrides); a full
+   * `setDurableLogMaxAgeMs` leaves every stored override in place —
+   * an overridden namespace keeps its bound against later global
+   * moves, the override pins it. It is recorded in the subscription
+   * audit log as `durable_log_namespace_max_age_revised` (with the
+   * namespace and the previous and new bound in `detail`, `null` when
+   * a bound is unset, since JSON has no `undefined` — the first
+   * revision of a namespace reports the live global value as its
+   * previous bound, since that is what the namespace was following).
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
+   * retune and throws `RangeError` — unlike the construction-time
+   * option, which is silently ignored without a dir, a revision
+   * explicitly refuses. A namespace that was never registered refuses
+   * likewise (`unknown namespace`), and a namespace registered before
+   * the durable log was enabled has no child log — its topics fell back
+   * to the root log, which the full revision (EB-85) already covers —
+   * so it refuses rather than retuning the root log. A bad value
+   * throws `RangeError` with the live bound and the audit log
+   * untouched: validation reuses the construction-time rule (a
+   * positive finite number of milliseconds). A revision identical to
+   * the namespace's current override — including clearing a namespace
+   * that holds no override — is a no-op with no audit; installing the
+   * live global value still counts as a change, since it pins the
+   * namespace against later global moves.
+   *
+   * The revision itself is live-only: a restart clears every
+   * per-namespace override (there is no construction-time option for
+   * them), and already-evicted history stays evicted.
+   *
+   * Orthogonal to EB-85 (that retunes the bus-global age bound — this
+   * one namespace's override), to EB-388 (that retunes the per-topic
+   * age bound — this the per-namespace bound), to EB-590 (that
+   * revises one namespace's offload retain count — this its age
+   * bound; the same single-namespace granularity on a different
+   * mechanism), and to EB-591 (that revises one namespace's rotation
+   * triggers — this its age bound).
+   *
+   * Throws `RangeError` for a bad actor, for an invalid namespace
+   * prefix, when the bus has no durable log (neither constructed with `durableLogDir` nor enabled live via `setDurableLog`, EB-567), when the
+   * namespace is unknown, when the namespace has no child log, or for
+   * a non-positive-finite `maxAgeMs`.
+   */
+  reviseNamespaceDurableLogMaxAgeMs(
+    namespace: string,
+    maxAgeMs: number | undefined,
+    actor = 'system',
+  ): void {
+    assertValidActor(actor, 'reviseNamespaceDurableLogMaxAgeMs');
+    validateNamespacePrefix(namespace);
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'reviseNamespaceDurableLogMaxAgeMs requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (!this.namespaces.has(namespace)) {
+      throw new RangeError(`unknown namespace "${namespace}"`);
+    }
+    const child = this.namespaceLogs.get(namespace);
+    if (child === undefined) {
+      throw new RangeError(
+        `reviseNamespaceDurableLogMaxAgeMs: namespace "${namespace}" was registered before the durable log was enabled and has no child log`,
+      );
+    }
+    if (maxAgeMs !== undefined && (!Number.isFinite(maxAgeMs) || maxAgeMs <= 0)) {
+      throw new RangeError('maxAgeMs must be a positive finite number of milliseconds');
+    }
+    const previous = this.namespaceDurableLogMaxAgeMs.get(namespace);
+    // Re-affirming the namespace's current override is a no-op: no
+    // retune, no audit. (Installing the live global value still counts:
+    // it pins the namespace against later global moves.)
+    if (maxAgeMs === previous) {
+      return;
+    }
+    const oldMaxAgeMs = previous ?? this.durableLogMaxAgeMs;
+    if (maxAgeMs === undefined) {
+      this.namespaceDurableLogMaxAgeMs.delete(namespace);
+    } else {
+      this.namespaceDurableLogMaxAgeMs.set(namespace, maxAgeMs);
+    }
+    // Clearing falls back to the live bus-global bound — the child log
+    // holds its own bound, so install the global value, not `undefined`
+    // (which would mean count-only retention).
+    child.setMaxAgeMs(maxAgeMs ?? this.durableLogMaxAgeMs);
+    this.auditSubscription({
+      action: 'durable_log_namespace_max_age_revised',
+      actor,
+      detail: {
+        namespace,
+        previous: oldMaxAgeMs ?? null,
+        current: maxAgeMs ?? null,
       },
     });
   }
@@ -37696,7 +37839,10 @@ export class EventBus {
         // namespace, including custom (e.g. S3) backends.
         backend: this.durableLog.storageBackend.scoped(`${NAMESPACE_LOG_KEY_PREFIX}${encodeURIComponent(prefix)}`),
         maxEntriesPerTopic: this.durableLogMaxEntriesPerTopic,
-        maxAgeMs: this.durableLogMaxAgeMs,
+        // EB-606: a namespace deleted and re-registered re-opens its
+        // child log with its stored per-namespace age bound instead of
+        // the bus bound.
+        maxAgeMs: this.namespaceDurableLogMaxAgeMs.get(prefix) ?? this.durableLogMaxAgeMs,
         // EB-119: namespace child logs share the root log's byte budget.
         maxBytesPerTopic: this.durableLogMaxBytesPerTopic,
         // EB-328: namespace child logs share the root log's live

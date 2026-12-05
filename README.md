@@ -955,7 +955,8 @@ library.
   pending timers survive; evictions are counted in
   `getStats().durableLog.retentionEvicted`. Change the bound at runtime
   with `setDurableLogMaxAgeMs(ms, actor?)` (applies to the root log and
-  every namespace child log); the change is recorded in the subscription
+  every namespace child log, except a namespace with a stored
+  per-namespace override — see below); the change is recorded in the subscription
   audit log as `retention_updated` with `{ from, to }`. Retune one
   topic's bound live with `setTopicDurableLogMaxAgeMs(topic, ms,
   actor?)` (EB-388): the topic compacts under its own bound from its
@@ -965,7 +966,16 @@ library.
   `topic_durable_log_max_age_revised` with `{ topic, maxAgeMs,
   oldMaxAgeMs }` (the first revision of a topic reports the live global
   value as its previous bound); `getTopicDurableLogMaxAgeMs(topic)` /
-  `listTopicDurableLogMaxAgeMs()` observe the live overrides. Revisions
+  `listTopicDurableLogMaxAgeMs()` observe the live overrides. Retune one
+  namespace's bound live with `reviseNamespaceDurableLogMaxAgeMs(namespace, ms,
+  actor?)` (EB-606): only that namespace's child log moves — the root log
+  and every sibling namespace keep theirs — `undefined` clears the override
+  back to the live global value, and an overridden namespace keeps its bound
+  against later global moves (the override pins it) until cleared; a namespace
+  deleted and re-registered re-opens with its stored bound. The change is
+  recorded as `durable_log_namespace_max_age_revised` with
+  `{ namespace, previous, current }` (the first revision of a namespace reports
+  the live global value as its previous bound). Revisions
   are live-only — a restart clears every per-topic override, while
   already-evicted history stays evicted. Retune the
   per-topic entry budget live with
