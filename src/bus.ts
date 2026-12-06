@@ -173,7 +173,7 @@ import {
   type RemediationActionResult,
   type RemediationReport,
 } from './remediate.ts';
-import { DurableTopicLog, NAMESPACE_LOG_KEY_PREFIX, type DurableLogRecord, type ForkTopicOptions, type ForkTopicResult, type MergeTopicsResult, type ReadbackCacheLimits, type SegmentChainReport, type SegmentChecksumFailure, type SegmentOffloadOptions, type SegmentRotationOptions, type SplitTopicPredicate, type SplitTopicsResult } from './durablelog.ts';
+import { DurableTopicLog, NAMESPACE_LOG_KEY_PREFIX, assertValidDurableLogPublishDedupMaxEntries, type DurableLogRecord, type ForkTopicOptions, type ForkTopicResult, type MergeTopicsResult, type ReadbackCacheLimits, type SegmentChainReport, type SegmentChecksumFailure, type SegmentOffloadOptions, type SegmentRotationOptions, type SplitTopicPredicate, type SplitTopicsResult } from './durablelog.ts';
 import { exportTopicData as exportTopicDataFromLog, importTopicData as importTopicDataIntoLog, type ImportTopicDataResult } from './topic-data-export.ts';
 import {
   OutboxRelay,
@@ -19556,7 +19556,9 @@ export class EventBus {
   /**
    * Publish-dedup journal bound for the durable log (EB-328): the root
    * log and every namespace child log open with this bound, and it is
-   * kept in sync by `setDurableLogPublishDedupMaxEntries`. Starts at the
+   * kept in sync by `setDurableLogPublishDedupMaxEntries`, except a
+   * namespace with a stored per-namespace override (EB-609), which
+   * keeps its own bound instead. Starts at the
    * construction-time `idempotencyMaxEntries` — the journal persists
    * the publish-side dedup window — but evolves independently of it
    * afterwards: `setIdempotency` never moves this field.
@@ -19598,6 +19600,19 @@ export class EventBus {
    * Live-only — a restart restores the construction-time bound.
    */
   private namespaceDurableLogMaxAgeMs = new Map<string, number>();
+  /**
+   * Per-namespace publish-dedup journal overrides (EB-609) — the
+   * bound `reviseNamespaceDurableLogPublishDedupMaxEntries` stored for
+   * one namespace's child log, so a namespace deleted and re-registered
+   * re-opens with its stored divergence instead of the bus bound
+   * (along EB-388's per-topic max-age overrides and EB-606's
+   * per-namespace age overrides). A full
+   * `setDurableLogPublishDedupMaxEntries` does NOT move this map: an
+   * overridden namespace keeps its bound against later global moves —
+   * the override pins it, like a per-topic override under EB-388.
+   * Live-only — a restart restores the construction-time bound.
+   */
+  private namespaceDurableLogPublishDedupMaxEntries = new Map<string, number>();
   /**
    * `durableLogEncryptor` as configured — namespace child logs (EB-52)
    * seal with the same encryptor as the root log; kept in sync by
@@ -26197,8 +26212,9 @@ export class EventBus {
    * to the newest claims), while loosening it simply allows more
    * capacity.
    *
-   * The change applies to the root log and every namespace child log,
-   * and is recorded in the subscription audit log as
+   * The change applies to the root log and every namespace child log
+   * — except a namespace with a stored per-namespace override (EB-609),
+   * which keeps its bound against this global move — and is recorded in the subscription audit log as
    * `durable_log_publish_dedup_max_entries_revised` (with the previous
    * and new bound in `detail`), so publish-side idempotency governance
    * stays attributable. A namespace registered after the revision opens
@@ -26240,8 +26256,13 @@ export class EventBus {
       return;
     }
     log.setPublishDedupMaxEntries(maxEntries);
-    for (const child of this.namespaceLogs.values()) {
-      child.setPublishDedupMaxEntries(maxEntries);
+    for (const [prefix, child] of this.namespaceLogs) {
+      // EB-609: a namespace with a stored per-namespace override keeps
+      // its bound — the override pins it against later global moves
+      // (along EB-606's per-namespace age overrides).
+      if (!this.namespaceDurableLogPublishDedupMaxEntries.has(prefix)) {
+        child.setPublishDedupMaxEntries(maxEntries);
+      }
     }
     this.durableLogPublishDedupMaxEntries = maxEntries;
     this.auditSubscription({
@@ -26641,6 +26662,126 @@ export class EventBus {
         namespace,
         previous: oldMaxAgeMs ?? null,
         current: maxAgeMs ?? null,
+      },
+    });
+  }
+
+  /**
+   * Changes one namespace's durable-log publish-dedup journal bound at
+   * runtime (EB-609): `reviseNamespaceDurableLogPublishDedupMaxEntries(namespace, maxEntries, actor?)`
+   * retunes the bound that namespace's child log carries for the
+   * publish-side idempotent-dedup journal (see
+   * `DurableLogOptions.publishDedupMaxEntries`, default 10000 — the bus
+   * starts the bound at its construction-time `idempotencyMaxEntries`,
+   * since the journal persists the publish-side dedup window) — the
+   * same bound `setDurableLogPublishDedupMaxEntries` (EB-328) fans out
+   * to every child log, here moved for one namespace only, without
+   * moving the root log or any sibling namespace, so a hot tenant can
+   * hold a wider dedup window (or a cold tenant a narrower one) on the
+   * same bus. The claims themselves live in the single shared root
+   * journal — the publish path journals every claim, namespaced by
+   * concrete topic, to the root log alone — so journal trimming follows
+   * the root bound; the per-namespace bound is the configuration the
+   * child log holds (kept in sync by the EB-328 fan-out, diverged here
+   * by one namespace), pinned against later global moves and
+   * re-applied when the namespace re-registers.
+   *
+   * Only that child log's journal bound moves — the dedup mechanism
+   * itself is untouched: the amortized 2x compact trigger keeps reading
+   * the bound live, claim identities and their suppression semantics
+   * are unchanged, and the claims already persisted are retained, never
+   * cleared or rewritten. The per-topic entry/byte bounds, segment
+   * rotation, offload configuration, and the dedup window itself are
+   * untouched, and the root log and every sibling namespace keep their
+   * live bounds exactly as they were.
+   *
+   * The revision is stored as a per-namespace override, so a namespace
+   * deleted and re-registered re-opens its child log with the stored
+   * bound (along EB-388's per-topic max-age overrides and EB-606's
+   * per-namespace age overrides); a full
+   * `setDurableLogPublishDedupMaxEntries` leaves every stored override
+   * in place — an overridden namespace keeps its bound against later
+   * global moves, the override pins it. It is recorded in the
+   * subscription audit log as
+   * `durable_log_namespace_publish_dedup_max_entries_revised` (with the
+   * namespace and the previous and new bound in `detail` — the first
+   * revision of a namespace reports the live global value as its
+   * previous bound, since that is what the namespace was following).
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
+   * retune and throws `RangeError` — unlike the construction-time
+   * option, which is silently ignored without a dir, a revision
+   * explicitly refuses. A namespace that was never registered refuses
+   * likewise (`unknown namespace`), and a namespace registered before
+   * the durable log was enabled has no child log — its topics fell back
+   * to the root log, which the full revision (EB-328) already covers —
+   * so it refuses rather than retuning the root log. A bad value
+   * throws `RangeError` with the live bound and the audit log
+   * untouched: validation reuses the construction-time rule
+   * (`assertValidDurableLogPublishDedupMaxEntries`: a positive
+   * integer). A revision identical to the namespace's current override
+   * is a no-op with no audit; installing the live global value still
+   * counts as a change, since it pins the namespace against later
+   * global moves.
+   *
+   * The revision itself is live-only: a restart clears every
+   * per-namespace override (there is no construction-time option for
+   * them), and already-compacted claims stay compacted.
+   *
+   * Orthogonal to EB-328 (that retunes the bus-global journal bound —
+   * this one namespace's override), to EB-66 (that is the journal
+   * mechanism itself — this the journal bound), to EB-608 (that retunes
+   * the per-topic byte retention bound — this the dedup journal bound),
+   * and to `setIdempotency` (that retunes the in-memory dedup window —
+   * this the on-disk journal bound, and the two evolve independently
+   * after construction).
+   *
+   * Throws `RangeError` for a bad actor, for an invalid namespace
+   * prefix, when the bus has no durable log (neither constructed with `durableLogDir` nor enabled live via `setDurableLog`, EB-567), when the
+   * namespace is unknown, when the namespace has no child log, or for
+   * a non-positive-integer `maxEntries`.
+   */
+  reviseNamespaceDurableLogPublishDedupMaxEntries(
+    namespace: string,
+    maxEntries: number,
+    actor = 'system',
+  ): void {
+    assertValidActor(actor, 'reviseNamespaceDurableLogPublishDedupMaxEntries');
+    validateNamespacePrefix(namespace);
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'reviseNamespaceDurableLogPublishDedupMaxEntries requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (!this.namespaces.has(namespace)) {
+      throw new RangeError(`unknown namespace "${namespace}"`);
+    }
+    const child = this.namespaceLogs.get(namespace);
+    if (child === undefined) {
+      throw new RangeError(
+        `reviseNamespaceDurableLogPublishDedupMaxEntries: namespace "${namespace}" was registered before the durable log was enabled and has no child log`,
+      );
+    }
+    assertValidDurableLogPublishDedupMaxEntries(maxEntries);
+    const previous = this.namespaceDurableLogPublishDedupMaxEntries.get(namespace);
+    // Re-affirming the namespace's current override is a no-op: no
+    // retune, no audit. (Installing the live global value still counts:
+    // it pins the namespace against later global moves.)
+    if (maxEntries === previous) {
+      return;
+    }
+    const oldPublishDedupMaxEntries =
+      previous ?? this.durableLogPublishDedupMaxEntries;
+    this.namespaceDurableLogPublishDedupMaxEntries.set(namespace, maxEntries);
+    child.setPublishDedupMaxEntries(maxEntries);
+    this.auditSubscription({
+      action: 'durable_log_namespace_publish_dedup_max_entries_revised',
+      actor,
+      detail: {
+        namespace,
+        publishDedupMaxEntries: maxEntries,
+        oldPublishDedupMaxEntries,
       },
     });
   }
@@ -37846,8 +37987,12 @@ export class EventBus {
         // EB-119: namespace child logs share the root log's byte budget.
         maxBytesPerTopic: this.durableLogMaxBytesPerTopic,
         // EB-328: namespace child logs share the root log's live
-        // publish-dedup journal bound.
-        publishDedupMaxEntries: this.durableLogPublishDedupMaxEntries,
+        // publish-dedup journal bound — unless the namespace holds a
+        // stored per-namespace override (EB-609), which re-applies on
+        // re-registration like the EB-606 age override above.
+        publishDedupMaxEntries:
+          this.namespaceDurableLogPublishDedupMaxEntries.get(prefix) ??
+          this.durableLogPublishDedupMaxEntries,
         now: this.now,
         keyCompaction: this.durableLogKeyCompaction,
         // EB-591: a namespace deleted and re-registered re-opens its

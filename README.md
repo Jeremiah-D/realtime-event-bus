@@ -1018,7 +1018,18 @@ library.
   namespace child log (a namespace registered later opens with the
   live bound), requires a durable log (constructed with `durableLogDir` or enabled live via `setDurableLog`, EB-567), and is audited as
   `durable_log_publish_dedup_max_entries_revised` (old and new bound);
-  an identical revision is a no-op with no audit. Retune the
+  an identical revision is a no-op with no audit. Retune one
+  namespace's publish-dedup journal bound live with
+  `reviseNamespaceDurableLogPublishDedupMaxEntries(namespace, maxEntries,
+  actor?)` (EB-609): only that namespace's child log moves — the root log
+  and every sibling namespace keep theirs — and an overridden namespace
+  keeps its bound against later global moves (the override pins it) until
+  re-revised; a namespace deleted and re-registered re-opens with its
+  stored bound. The change is recorded as
+  `durable_log_namespace_publish_dedup_max_entries_revised` with
+  `{ namespace, publishDedupMaxEntries, oldPublishDedupMaxEntries }` (the
+  first revision of a namespace reports the live global value as its
+  previous bound); an identical revision is a no-op with no audit. Retune the
   segment-rotation triggers live with
   `setDurableLogSegmentRotation(patch, actor?)` (EB-355): a partial
   revision — only the fields provided move (passing a field as
