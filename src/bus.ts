@@ -173,7 +173,7 @@ import {
   type RemediationActionResult,
   type RemediationReport,
 } from './remediate.ts';
-import { DurableTopicLog, NAMESPACE_LOG_KEY_PREFIX, assertValidDurableLogMaxEntriesPerTopic, assertValidDurableLogPublishDedupMaxEntries, assertValidRetainLocalSegments, resolveSegmentRotationOptions, type DurableLogRecord, type ForkTopicOptions, type ForkTopicResult, type MergeTopicsResult, type ReadbackCacheLimits, type SegmentChainReport, type SegmentChecksumFailure, type SegmentOffloadOptions, type SegmentRotationOptions, type SplitTopicPredicate, type SplitTopicsResult } from './durablelog.ts';
+import { DurableTopicLog, NAMESPACE_LOG_KEY_PREFIX, assertValidDurableLogMaxEntriesPerTopic, assertValidDurableLogPublishDedupMaxEntries, assertValidRetainLocalSegments, resolveSegmentRotationOptions, type DurableLogRecord, type ForkTopicOptions, type ForkTopicResult, type MergeTopicsResult, type ReadbackCacheLimits, type SegmentChainReport, type SegmentChecksumFailure, type SegmentOffloadOptions, type SegmentOffloadSummary, type SegmentRotationOptions, type SplitTopicPredicate, type SplitTopicsResult } from './durablelog.ts';
 import { exportTopicData as exportTopicDataFromLog, importTopicData as importTopicDataIntoLog, type ImportTopicDataResult } from './topic-data-export.ts';
 import {
   OutboxRelay,
@@ -19577,6 +19577,33 @@ export class EventBus {
    */
   private topicDurableLogReadbackCaches = new Map<string, ReadbackCacheLimits>();
   /**
+   * Per-topic durable-log S3 segment-offload overrides (EB-618): maps a
+   * concrete topic name to its own offload configuration (resolved
+   * `SegmentOffloadOptions`: its own S3 client, key prefix, namespace,
+   * local-retain count, and readback-cache bounds), or `null` when the
+   * topic is explicitly disabled (it uploads nothing, even while the
+   * bus-global offload is on). A topic present here uploads its sealed
+   * segments under its own channel and no longer follows later global
+   * moves (the override pins it, along EB-612/613/614/616/617) until
+   * cleared; a topic absent from the map keeps following the live
+   * global offload. Tunable at runtime via
+   * `setTopicDurableLogSegmentOffload`, fanned out to the root log and
+   * every namespace child log (each under its own namespace prefix); a
+   * namespace registered later reads this live mapping when its child
+   * log opens.
+   *
+   * DIVERGENCE from EB-615 (pinned in the EB-618 tests): a per-topic
+   * rotation override does NOT pin — a full
+   * `setDurableLogSegmentRotation` clears every per-topic rotation
+   * override (the EB-591 per-namespace precedent) — but a per-topic
+   * segment-offload override DOES pin, like the EB-612/613/614/616/617
+   * maps. There is no global offload revision that could reset it:
+   * `setDurableLogSegmentOffload` (EB-571) is install-only — it throws
+   * when offload is already enabled — and a global disable plus
+   * re-install (EB-585) moves only the global channel, never this map.
+   */
+  private topicDurableLogSegmentOffloads = new Map<string, SegmentOffloadOptions | null>();
+  /**
    * Bus-level global publish rate limiter (EB-180, see
    * `EventBusOptions.globalPublishRateLimit`). `undefined` when
    * unconfigured — the publish path then pays a single `undefined`
@@ -26881,6 +26908,329 @@ export class EventBus {
         limits: { ...limits },
       }),
     );
+  }
+
+  /**
+   * Installs, disables, or clears the durable-log S3 segment-offload
+   * channel for one concrete topic at runtime (EB-618).
+   * `setTopicDurableLogSegmentOffload(topic, opts | null | undefined, actor?)`
+   * gives the topic its own offload: its own S3 client, key prefix,
+   * local-retain count, and readback-cache bounds — so an archive-hot
+   * topic uploads its sealed segments under its own key space while a
+   * latency-sensitive sibling stays fully local, without moving any
+   * sibling topic or the live global offload. Pass `null` to disable
+   * offload for the topic (uninstall: already-uploaded segments stay
+   * remote and stay readable, locally-trimmed segments are NOT
+   * restored, and later sealed segments stay local). Pass `undefined`
+   * to clear the topic's override and fall back to the live bus-global
+   * offload, the same clear semantic as `setTopicDurableLogMaxAgeMs`
+   * (EB-388).
+   *
+   * The topic needs segment rotation in force — its own override
+   * (EB-615), else the live global triggers — since only sealed
+   * segments are offloaded; a topic without rotation refuses with
+   * `RangeError`. Unlike the EB-612/613/614/617 revisions, this one
+   * does NOT require the bus-global offload to be installed first: a
+   * topic override is its own install, so a bus with no global
+   * offload can still upload one hot topic while every other topic
+   * stays local. The options reuse the construction-time gate
+   * (`resolveSegmentOffloadOptions`: a usable S3 client, a non-empty
+   * key prefix, a non-negative-integer or `Infinity` retain count,
+   * non-negative-integer readback-cache bounds).
+   *
+   * An overridden topic no longer follows later global moves — the
+   * override pins it — while uncovered topics keep following the live
+   * global offload. (DIVERGENCE from EB-615: a per-topic rotation
+   * override does NOT pin — a full `setDurableLogSegmentRotation`
+   * clears every per-topic rotation override, the EB-591 precedent —
+   * but a per-topic segment-offload override does pin, along
+   * EB-612/613/614/616/617: there is no global offload revision that
+   * resets it — `setDurableLogSegmentOffload` (EB-571) is install-only
+   * and throws when offload is already enabled, and a global disable
+   * plus re-install (EB-585) moves only the global channel. A later
+   * global install, a global disable plus re-install, and a global
+   * key-prefix revision (EB-582) all leave the topic's own channel
+   * alone.)
+   *
+   * The change applies to the root log and every namespace child log
+   * (each under its own namespace prefix — the topic's key space
+   * stays scoped per namespace, so two child logs never share one
+   * remote manifest), and is recorded in the subscription audit log
+   * as `topic_durable_log_segment_offload_revised` (with the topic
+   * and the previous and new key prefix, namespace, retain count,
+   * readback-cache bounds, and dry-run brand in `detail`; `null` when
+   * a value is cleared or disabled, `Infinity` recorded as `null`
+   * since JSON has no `Infinity` — the first revision of a topic
+   * reports the live global values as its previous values, since that
+   * is what the topic was following; the S3 client itself is never
+   * recorded, only its dry-run brand). A namespace registered after
+   * the revision opens its child log with the live bus mapping, like
+   * every other durable-log option. `getStats().durableLog` stays
+   * global — per-topic state is observed through
+   * `getTopicDurableLogSegmentOffload` /
+   * `listTopicDurableLogSegmentOffloads`.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with
+   * `durableLogDir` nor enabled live via `setDurableLog` (EB-567) —
+   * has none to retune and throws `RangeError` — unlike the
+   * construction-time option, which is silently ignored without a
+   * dir, a revision explicitly refuses. A bad topic, an illegal
+   * option, or a topic without rotation in force also throws
+   * `RangeError` with the live overrides and the audit log untouched:
+   * every namespace child log is pre-checked before the root log
+   * moves, so a failed call can never leave the bus half-installed.
+   * A revision identical to the topic's current override (including
+   * disabling an already-disabled topic, or clearing a topic that
+   * holds no override) is a no-op with no audit — installing the live
+   * global values as an override still counts as a change, since it
+   * pins the topic against later global moves.
+   *
+   * The revision itself is live-only: a restart clears every per-topic
+   * override (there is no construction-time option for them), and
+   * already-uploaded history stays uploaded.
+   *
+   * Orthogonal to EB-571 (that installs the bus-global offload — this
+   * one topic's channel alone), to EB-582/586 (those revise the
+   * offload key prefix — this the channel itself), to EB-362/590/613
+   * (those retune the local-retain count — this the offload channel),
+   * to EB-361/617 (those retune the readback-cache bounds — this the
+   * channel itself), and to EB-612/614/615/616 (those retune the other
+   * per-topic dimensions — this the offload channel).
+   *
+   * Throws `RangeError` for a bad actor, for an empty topic, for an
+   * illegal option, when the topic has no segment rotation in force,
+   * or when the bus has no `durableLogDir`.
+   */
+  setTopicDurableLogSegmentOffload(
+    topic: string,
+    opts: SegmentOffloadOptions | null | undefined,
+    actor = 'system',
+  ): void {
+    assertValidActor(actor, 'setTopicDurableLogSegmentOffload');
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'setTopicDurableLogSegmentOffload requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (typeof topic !== 'string' || topic.length === 0) {
+      throw new RangeError('topic must be a non-empty string');
+    }
+    const previous = this.topicDurableLogSegmentOffloads.get(topic);
+    const global = log.currentSegmentOffload();
+    // Audit fields for one side of the revision: `null` when there is
+    // no value (cleared, disabled, or never configured) — `Infinity`
+    // recorded as `null`, since JSON has no `Infinity`.
+    const fieldsOf = (s: SegmentOffloadSummary | undefined | null) => ({
+      keyPrefix: s?.keyPrefix ?? null,
+      namespace: s?.namespace ?? null,
+      retainLocalSegments:
+        s === undefined || s === null || s.retainLocalSegments === Infinity
+          ? null
+          : s.retainLocalSegments,
+      readbackCacheMaxSegments: s?.readbackCacheMaxSegments ?? null,
+      readbackCacheMaxBytes: s?.readbackCacheMaxBytes ?? null,
+      isDryRun: s?.isDryRun ?? null,
+    });
+    const summaryOfStored = (
+      stored: SegmentOffloadOptions | null | undefined,
+    ): SegmentOffloadSummary | undefined | null => {
+      if (stored === undefined) return undefined;
+      if (stored === null) return null;
+      return {
+        keyPrefix: stored.keyPrefix as string,
+        namespace: stored.namespace as string,
+        retainLocalSegments: stored.retainLocalSegments as number,
+        readbackCacheMaxSegments: stored.readbackCacheMaxSegments as number,
+        readbackCacheMaxBytes: stored.readbackCacheMaxBytes as number,
+        isDryRun: stored.s3.isDryRun,
+      };
+    };
+    // The values the topic was following before this revision — its
+    // override, else the live global offload (or nothing at all).
+    const oldSummary =
+      previous === undefined ? global : summaryOfStored(previous);
+    // Clearing: the topic falls back to the live global offload.
+    if (opts === undefined) {
+      if (previous === undefined) {
+        return;
+      }
+      this.topicDurableLogSegmentOffloads.delete(topic);
+      log.setTopicSegmentOffload(topic, undefined);
+      for (const child of this.namespaceLogs.values()) {
+        child.setTopicSegmentOffload(topic, undefined);
+      }
+      const old = fieldsOf(oldSummary);
+      this.auditSubscription({
+        action: 'topic_durable_log_segment_offload_revised',
+        actor,
+        detail: {
+          topic,
+          keyPrefix: null,
+          oldKeyPrefix: old.keyPrefix,
+          namespace: null,
+          oldNamespace: old.namespace,
+          retainLocalSegments: null,
+          oldRetainLocalSegments: old.retainLocalSegments,
+          readbackCacheMaxSegments: null,
+          oldReadbackCacheMaxSegments: old.readbackCacheMaxSegments,
+          readbackCacheMaxBytes: null,
+          oldReadbackCacheMaxBytes: old.readbackCacheMaxBytes,
+          isDryRun: null,
+          oldIsDryRun: old.isDryRun,
+        },
+      });
+      return;
+    }
+    // Disabling: the topic uploads nothing until re-enabled or cleared.
+    if (opts === null) {
+      if (previous === null) {
+        return;
+      }
+      this.topicDurableLogSegmentOffloads.set(topic, null);
+      log.setTopicSegmentOffload(topic, null);
+      for (const child of this.namespaceLogs.values()) {
+        child.setTopicSegmentOffload(topic, null);
+      }
+      const old = fieldsOf(oldSummary);
+      this.auditSubscription({
+        action: 'topic_durable_log_segment_offload_revised',
+        actor,
+        detail: {
+          topic,
+          keyPrefix: null,
+          oldKeyPrefix: old.keyPrefix,
+          namespace: null,
+          oldNamespace: old.namespace,
+          retainLocalSegments: null,
+          oldRetainLocalSegments: old.retainLocalSegments,
+          readbackCacheMaxSegments: null,
+          oldReadbackCacheMaxSegments: old.readbackCacheMaxSegments,
+          readbackCacheMaxBytes: null,
+          oldReadbackCacheMaxBytes: old.readbackCacheMaxBytes,
+          isDryRun: null,
+          oldIsDryRun: old.isDryRun,
+        },
+      });
+      return;
+    }
+    if (typeof opts !== 'object' || Array.isArray(opts)) {
+      throw new RangeError('setTopicDurableLogSegmentOffload: opts must be an object');
+    }
+    // Validate before installing anything: the journal resolves the
+    // options against the topic's rotation in force (its own override,
+    // else the live global triggers), so an illegal option or a topic
+    // without rotation refuses here with the live overrides and the
+    // audit log untouched. EB-571: pre-check every namespace child log
+    // first — a child that would refuse must refuse before the root
+    // log moves, or the bus would be left half-installed.
+    const candidate = log.resolveTopicSegmentOffload(topic, opts);
+    for (const [prefix, child] of this.namespaceLogs) {
+      child.resolveTopicSegmentOffload(topic, { ...opts, namespace: prefix });
+    }
+    // Re-affirming the topic's current override is a no-op: no retune,
+    // no audit. (Installing the live global values still counts: it
+    // pins the topic against later global moves.)
+    if (
+      previous !== undefined &&
+      previous !== null &&
+      previous.s3 === opts.s3 &&
+      previous.keyPrefix === candidate.keyPrefix &&
+      previous.namespace === candidate.namespace &&
+      previous.retainLocalSegments === candidate.retainLocalSegments &&
+      previous.readbackCacheMaxSegments === candidate.readbackCacheMaxSegments &&
+      previous.readbackCacheMaxBytes === candidate.readbackCacheMaxBytes
+    ) {
+      return;
+    }
+    const resolved: SegmentOffloadOptions = {
+      s3: opts.s3,
+      keyPrefix: candidate.keyPrefix,
+      namespace: candidate.namespace,
+      retainLocalSegments: candidate.retainLocalSegments,
+      readbackCacheMaxSegments: candidate.readbackCacheMaxSegments,
+      readbackCacheMaxBytes: candidate.readbackCacheMaxBytes,
+    };
+    this.topicDurableLogSegmentOffloads.set(topic, resolved);
+    log.setTopicSegmentOffload(topic, opts);
+    for (const [prefix, child] of this.namespaceLogs) {
+      child.setTopicSegmentOffload(topic, { ...opts, namespace: prefix });
+    }
+    const old = fieldsOf(oldSummary);
+    this.auditSubscription({
+      action: 'topic_durable_log_segment_offload_revised',
+      actor,
+      detail: {
+        topic,
+        keyPrefix: candidate.keyPrefix,
+        oldKeyPrefix: old.keyPrefix,
+        namespace: candidate.namespace,
+        oldNamespace: old.namespace,
+        retainLocalSegments:
+          candidate.retainLocalSegments === Infinity ? null : candidate.retainLocalSegments,
+        oldRetainLocalSegments: old.retainLocalSegments,
+        readbackCacheMaxSegments: candidate.readbackCacheMaxSegments,
+        oldReadbackCacheMaxSegments: old.readbackCacheMaxSegments,
+        readbackCacheMaxBytes: candidate.readbackCacheMaxBytes,
+        oldReadbackCacheMaxBytes: old.readbackCacheMaxBytes,
+        isDryRun: candidate.isDryRun ?? null,
+        oldIsDryRun: old.isDryRun,
+      },
+    });
+  }
+
+  /**
+   * Returns the live per-topic durable-log S3 segment-offload override
+   * for one concrete topic (EB-618): `undefined` means no override is
+   * installed and the topic follows the live bus-global offload
+   * (`setDurableLogSegmentOffload`); `null` means the topic is
+   * explicitly disabled (it uploads nothing). Mirrors the override
+   * `setTopicDurableLogSegmentOffload` last installed for the topic.
+   * The returned object is a fresh client-free summary, so mutating it
+   * cannot move a live override — the S3 client itself is never
+   * returned, only its dry-run brand.
+   */
+  getTopicDurableLogSegmentOffload(topic: string): SegmentOffloadSummary | null | undefined {
+    const override = this.topicDurableLogSegmentOffloads.get(topic);
+    if (override === undefined) return undefined;
+    if (override === null) return null;
+    return {
+      keyPrefix: override.keyPrefix as string,
+      namespace: override.namespace as string,
+      retainLocalSegments: override.retainLocalSegments as number,
+      readbackCacheMaxSegments: override.readbackCacheMaxSegments as number,
+      readbackCacheMaxBytes: override.readbackCacheMaxBytes as number,
+      isDryRun: override.s3.isDryRun,
+    };
+  }
+
+  /**
+   * Lists every per-topic durable-log S3 segment-offload override
+   * currently installed (EB-618), in installation order — one row per
+   * concrete topic with an override (a disabled topic lists with a
+   * `null` offload). Topics without an override (following the live
+   * global offload) are not listed. The returned rows and their
+   * summaries are fresh copies, so mutating them cannot move a live
+   * override.
+   */
+  listTopicDurableLogSegmentOffloads(): Array<{
+    topic: string;
+    offload: SegmentOffloadSummary | null;
+  }> {
+    return [...this.topicDurableLogSegmentOffloads.entries()].map(([topic, override]) => ({
+      topic,
+      offload:
+        override === null
+          ? null
+          : {
+              keyPrefix: override.keyPrefix as string,
+              namespace: override.namespace as string,
+              retainLocalSegments: override.retainLocalSegments as number,
+              readbackCacheMaxSegments: override.readbackCacheMaxSegments as number,
+              readbackCacheMaxBytes: override.readbackCacheMaxBytes as number,
+              isDryRun: override.s3.isDryRun,
+            },
+    }));
   }
 
   /**
@@ -39254,6 +39604,18 @@ export class EventBus {
         for (const [topic, limits] of this.topicDurableLogReadbackCaches) {
           child.setTopicReadbackCacheLimits(topic, limits);
         }
+      }
+      // EB-618: a namespace registered after a per-topic segment-offload
+      // override opens its child log with the live bus mapping, like
+      // the EB-388 age overrides above — the child log's own namespace
+      // prefix scopes the override's key space, and a null (disabled)
+      // override pins the topic off inside the child log too. The
+      // child log already opens with the bus triggers (or the
+      // namespace's own stored triggers, EB-591) plus the EB-615
+      // per-topic rotation overrides above, so the topic's rotation is
+      // in force and the install cannot refuse.
+      for (const [topic, opts] of this.topicDurableLogSegmentOffloads) {
+        child.setTopicSegmentOffload(topic, opts === null ? null : { ...opts, namespace: prefix });
       }
       // A restarted bus reopens the namespace's on-disk history: reseed
       // the bus-side sequence/stats cursors from it, like the root log's

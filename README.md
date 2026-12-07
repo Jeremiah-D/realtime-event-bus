@@ -1417,7 +1417,26 @@ library.
   cleared — the first revision of a topic reports the live global bounds as its previous bounds);
   an identical revision is a no-op with no audit.
   `getTopicDurableLogReadbackCache(topic)` / `listTopicDurableLogReadbackCaches()` observe the
-  live overrides; revisions are live-only — a restart clears every per-topic override. Retune the local
+  live overrides; revisions are live-only — a restart clears every per-topic override. Give one topic
+  its own offload channel live with `setTopicDurableLogSegmentOffload(topic, opts | null | undefined, actor?)`
+  (EB-618): only that topic's sealed segments upload under its own S3 client, key prefix, local-retain
+  count, and readback-cache bounds — sibling topics keep following the live global offload, and an
+  overridden topic no longer follows later global moves (the override pins it) until cleared with
+  `undefined`, which falls back to the live global value; `null` disables offload for the topic
+  (already-uploaded segments stay remote and readable, locally-trimmed segments are NOT restored, and
+  later sealed segments stay local). It needs segment rotation in force for the topic and reuses the
+  construction-time option gate, but — unlike the other per-topic revisions — it does NOT require the
+  bus-global offload to be installed first, so one hot topic can upload while the bus has no global
+  offload at all. It fans out to the root log and every namespace child log (each under its own
+  namespace prefix; a namespace registered later opens with the live mapping), and is audited as
+  `topic_durable_log_segment_offload_revised` (`{ topic, keyPrefix, oldKeyPrefix, namespace,
+  oldNamespace, retainLocalSegments, oldRetainLocalSegments, readbackCacheMaxSegments,
+  oldReadbackCacheMaxSegments, readbackCacheMaxBytes, oldReadbackCacheMaxBytes, isDryRun, oldIsDryRun }`,
+  `null` when cleared or disabled, `Infinity` recorded as `null` — the first revision of a topic reports
+  the live global values as its previous values); an identical revision is a no-op with no audit.
+  `getTopicDurableLogSegmentOffload(topic)` / `listTopicDurableLogSegmentOffloads()` observe the live
+  overrides (a disabled topic reads back as `null`); revisions are live-only — a restart clears every
+  per-topic override. Retune the local
   retain count live with `setDurableLogRetainLocalSegments(n, actor?)` (EB-362): tightening
   deletes local copies beyond the new bound at once (least-recently-used first, only segments
   the manifest confirms as remote), loosening governs from the next offload pass; `0` keeps

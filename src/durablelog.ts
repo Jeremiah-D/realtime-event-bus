@@ -556,6 +556,30 @@ export interface RemoteOffloadManifestEntry {
 }
 
 /**
+ * EB-618: the client-free summary of a resolved S3 offload
+ * configuration — the shape `currentSegmentOffload` returns and the
+ * per-topic offload overrides report. The S3 client itself is never
+ * included: a real client holds credentials (`SigV4S3Client` carries
+ * `accessKeyId` / `secretAccessKey` / `sessionToken`), so only its
+ * dry-run brand escapes the log, along
+ * `currentOffloadClientIsDryRun`.
+ */
+export interface SegmentOffloadSummary {
+  /** Remote key prefix, e.g. `bus-durable-log`. */
+  keyPrefix: string;
+  /** Namespace component of the remote key ('' for the root log's key space). */
+  namespace: string;
+  /** Newest archived segments kept locally per topic (`Infinity` keeps all). */
+  retainLocalSegments: number;
+  /** Max cached segments for the local readback cache. */
+  readbackCacheMaxSegments: number;
+  /** Downloaded-byte budget for the local readback cache. */
+  readbackCacheMaxBytes: number;
+  /** Whether the live S3 client is a dry-run (rehearsal) client. */
+  isDryRun: boolean | undefined;
+}
+
+/**
  * Parses one remote-manifest entry. Returns `null` for anything
  * malformed — wrong version, an empty topic/segmentId/key, negative
  * seq bounds, a non-digest `sha256`, a non-positive-integer entry
@@ -703,6 +727,23 @@ function resolveSegmentOffloadOptions(
     retainLocalSegments: retain,
     readbackCacheMaxSegments,
     readbackCacheMaxBytes,
+  };
+}
+
+/**
+ * EB-618: the client-free summary of a resolved offload config — the
+ * S3 client itself never escapes (it may hold credentials), only its
+ * dry-run brand. Shared by `currentSegmentOffload` and the per-topic
+ * offload accessors.
+ */
+function segmentOffloadSummary(resolved: ResolvedSegmentOffload): SegmentOffloadSummary {
+  return {
+    keyPrefix: resolved.keyPrefix,
+    namespace: resolved.namespace,
+    retainLocalSegments: resolved.retainLocalSegments,
+    readbackCacheMaxSegments: resolved.readbackCacheMaxSegments,
+    readbackCacheMaxBytes: resolved.readbackCacheMaxBytes,
+    isDryRun: resolved.s3.isDryRun,
   };
 }
 
@@ -2111,6 +2152,36 @@ export class DurableTopicLog {
    * included).
    */
   private readonly topicReadbackCacheLimits = new Map<string, ReadbackCacheLimits>();
+  /**
+   * EB-618: per-topic S3 segment-offload overrides, exact topics only.
+   * A topic present here uploads its sealed segments under its own
+   * offload configuration (its own S3 client, key prefix, local-retain
+   * count, and readback-cache bounds) instead of the log-global
+   * `offload` — and no longer follows later global moves (the
+   * override pins it, along EB-612/613/614/616/617) until cleared. A
+   * `null` value is an explicit disable: the topic uploads nothing,
+   * even while the log-global offload is on. Absent topics keep
+   * following the live global offload. Unlike the EB-615 rotation map,
+   * an override here DOES pin the topic against later global moves: a
+   * full `installSegmentOffload` / `uninstallSegmentOffload` only
+   * moves the log-global channel, and the per-topic read
+   * (`currentTopicSegmentOffload`) keeps preferring the override.
+   * Runtime-only: restart recovery does not restore it — the bus
+   * re-applies its live mapping on first access (namespace child logs
+   * included).
+   */
+  private readonly topicSegmentOffloads = new Map<string, ResolvedSegmentOffload | null>();
+  /**
+   * EB-618: the resolved S3 offload a topic last ran with, kept after
+   * the topic is disabled (`null` in `topicSegmentOffloads`) so
+   * locally-trimmed segments already uploaded under the topic's own
+   * key space can still be read back from the remote — the per-topic
+   * twin of the log-global `readbackOffload` (EB-585). Set when an
+   * override is installed, kept while the topic is disabled, dropped
+   * when the override is cleared (the topic then falls back to the
+   * live global value entirely).
+   */
+  private readonly topicReadbackOffloads = new Map<string, ResolvedSegmentOffload>();
   /** Clock source for the retention cutoff; defaults to `Date.now`. */
   private readonly now: () => number;
   /** Records evicted by time-based retention, across compactions. */
@@ -2594,6 +2665,25 @@ export class DurableTopicLog {
   currentTopicReadbackCacheLimits(topic: string): ReadbackCacheLimits | undefined {
     const override = this.topicReadbackCacheLimits.get(topic);
     if (override !== undefined) return { ...override };
+    // EB-618: a topic with its own offload override caches under the
+    // override's bounds; a disabled topic reads back under its
+    // preserved install bounds (along EB-585). A topic with no
+    // offload override at all keeps following the live global bounds,
+    // exactly as before.
+    const topicOffload = this.topicSegmentOffloads.get(topic);
+    if (topicOffload !== undefined && topicOffload !== null) {
+      return {
+        readbackCacheMaxSegments: topicOffload.readbackCacheMaxSegments,
+        readbackCacheMaxBytes: topicOffload.readbackCacheMaxBytes,
+      };
+    }
+    const preserved = this.topicReadbackOffloads.get(topic);
+    if (preserved !== undefined) {
+      return {
+        readbackCacheMaxSegments: preserved.readbackCacheMaxSegments,
+        readbackCacheMaxBytes: preserved.readbackCacheMaxBytes,
+      };
+    }
     return this.currentReadbackCacheLimits();
   }
 
@@ -2607,10 +2697,13 @@ export class DurableTopicLog {
    * never installed on this log.
    */
   private effectiveReadbackCacheLimits(topic: string): ReadbackCacheLimits | undefined {
-    const offload = this.readbackOffload;
-    if (offload === undefined) return undefined;
     const override = this.topicReadbackCacheLimits.get(topic);
     if (override !== undefined) return { ...override };
+    // EB-618: the bounds of the offload the topic last ran with — its
+    // own override, else its preserved install bounds, else the
+    // log-global preserved install bounds (`readbackOffload`, EB-585).
+    const offload = this.effectiveReadbackOffload(topic);
+    if (offload === undefined) return undefined;
     return {
       readbackCacheMaxSegments: offload.readbackCacheMaxSegments,
       readbackCacheMaxBytes: offload.readbackCacheMaxBytes,
@@ -2879,9 +2972,14 @@ export class DurableTopicLog {
    * like the EB-612 publish-dedup override.
    */
   private effectiveRetainLocalSegments(topic: string): number {
-    return (
-      this.topicRetainLocalSegments.get(topic) ?? (this.offload as ResolvedSegmentOffload).retainLocalSegments
-    );
+    const override = this.topicRetainLocalSegments.get(topic);
+    if (override !== undefined) return override;
+    // EB-618: a topic with its own offload override trims under the
+    // override's retain count; a topic with no offload at all keeps
+    // everything (there is nothing remote to trim against).
+    const effective = this.effectiveSegmentOffload(topic);
+    if (effective !== undefined) return effective.retainLocalSegments;
+    return Infinity;
   }
 
   /**
@@ -2999,16 +3097,7 @@ export class DurableTopicLog {
    * `sessionToken`), so only its dry-run brand escapes the log, along
    * `currentOffloadClientIsDryRun`.
    */
-  currentSegmentOffload():
-    | {
-        keyPrefix: string;
-        namespace: string;
-        retainLocalSegments: number;
-        readbackCacheMaxSegments: number;
-        readbackCacheMaxBytes: number;
-        isDryRun: boolean | undefined;
-      }
-    | undefined {
+  currentSegmentOffload(): SegmentOffloadSummary | undefined {
     return this.offload === undefined
       ? undefined
       : {
@@ -3019,6 +3108,153 @@ export class DurableTopicLog {
           readbackCacheMaxBytes: this.offload.readbackCacheMaxBytes,
           isDryRun: this.offload.s3.isDryRun,
         };
+  }
+
+  /**
+   * EB-618: validates `SegmentOffloadOptions` for one exact topic and
+   * returns the resolved client-free summary, without installing
+   * anything — the bus calls this to validate (and to compare for the
+   * no-op rule) before `setTopicSegmentOffload` moves. Throws
+   * `RangeError` for an illegal option (reusing the construction-time
+   * rule `resolveSegmentOffloadOptions`: a usable S3 client, a
+   * non-empty key prefix, a valid retain count, valid readback-cache
+   * bounds) or when the topic has no segment rotation in force — its
+   * own override (EB-615), else the live global triggers — since only
+   * sealed segments are offloaded.
+   */
+  resolveTopicSegmentOffload(topic: string, opts: SegmentOffloadOptions): SegmentOffloadSummary {
+    const resolved = resolveSegmentOffloadOptions(
+      opts,
+      this.currentTopicSegmentRotation(topic),
+    ) as ResolvedSegmentOffload;
+    return segmentOffloadSummary(resolved);
+  }
+
+  /**
+   * Changes the S3 segment-offload channel for one exact topic at
+   * runtime (EB-618). Pass an options object to install the topic's
+   * own offload (its own S3 client, key prefix, local-retain count,
+   * and readback-cache bounds); pass `null` to disable offload for
+   * the topic (uninstall: already-uploaded segments stay remote and
+   * stay readable under the preserved install config, locally-trimmed
+   * segments are NOT restored, and later sealed segments stay local);
+   * pass `undefined` to clear the topic's override and fall back to
+   * the live log-global offload, the same clear semantic as
+   * `setTopicMaxAgeMs`. Returns the previous override (`undefined`
+   * when the topic followed the global offload, `null` when it was
+   * disabled). Throws `RangeError` for an illegal option or when the
+   * topic has no segment rotation in force (reusing the
+   * construction-time rule `resolveSegmentOffloadOptions`), leaving
+   * the live override exactly as it was. The bus wraps this as
+   * `setTopicDurableLogSegmentOffload` and records the change in the
+   * subscription audit log
+   * (`topic_durable_log_segment_offload_revised`).
+   *
+   * Installing arms the background pass at once (`scheduleOffload`,
+   * along `installSegmentOffload`): segments sealed before the
+   * install upload on the next pass without waiting for the next
+   * rotation or archive sweep. Nothing already persisted is
+   * rewritten: the archive index and chain manifest keep their lines,
+   * and the install only adds the remote upload — local retention
+   * still follows the override's `retainLocalSegments` from the next
+   * pass. A dry-run client only rehearses (along EB-570).
+   */
+  setTopicSegmentOffload(
+    topic: string,
+    opts: SegmentOffloadOptions | null | undefined,
+  ): SegmentOffloadSummary | null | undefined {
+    const previous = this.topicSegmentOffloads.get(topic);
+    if (opts === undefined) {
+      this.topicSegmentOffloads.delete(topic);
+      this.topicReadbackOffloads.delete(topic);
+      return previous === undefined ? undefined : previous === null ? null : segmentOffloadSummary(previous);
+    }
+    if (opts === null) {
+      // Disabling installs the null marker but keeps the preserved
+      // readback config, so already-uploaded segments stay replayable
+      // (along the EB-585 uninstall).
+      this.topicSegmentOffloads.set(topic, null);
+      return previous === undefined ? undefined : previous === null ? null : segmentOffloadSummary(previous);
+    }
+    // Validate first: a rejected option leaves the log exactly as it was.
+    // `resolveSegmentOffloadOptions` refuses a topic without rotation
+    // in force (`segmentOffload requires segmentRotation`).
+    const resolved = resolveSegmentOffloadOptions(
+      opts,
+      this.currentTopicSegmentRotation(topic),
+    ) as ResolvedSegmentOffload;
+    this.topicSegmentOffloads.set(topic, resolved);
+    this.topicReadbackOffloads.set(topic, resolved);
+    // Arm the background pass at once, along `installSegmentOffload`.
+    this.scheduleOffload();
+    return previous === undefined ? undefined : previous === null ? null : segmentOffloadSummary(previous);
+  }
+
+  /** EB-618: the per-topic S3 offload override for one exact topic, if any (`null` when disabled). */
+  topicSegmentOffload(topic: string): SegmentOffloadSummary | null | undefined {
+    const override = this.topicSegmentOffloads.get(topic);
+    if (override === undefined) return undefined;
+    if (override === null) return null;
+    return segmentOffloadSummary(override);
+  }
+
+  /**
+   * EB-618: the S3 offload configuration in force for one topic — its
+   * own override when one is installed, otherwise the live global
+   * offload (`undefined` when neither is configured, so the topic
+   * does not offload). The offload pass (`offloadNow`) reads this, so
+   * an overridden topic uploads under its own key space while an
+   * uncovered topic keeps following the live global offload — and
+   * inside a namespace child log the topic override wins over the
+   * namespace's own offload (the child's `offload` is the namespace
+   * override), exactly like the EB-388 age override in
+   * `applyRetention`.
+   */
+  currentTopicSegmentOffload(topic: string): SegmentOffloadSummary | undefined {
+    const effective = this.effectiveSegmentOffload(topic);
+    return effective === undefined ? undefined : segmentOffloadSummary(effective);
+  }
+
+  /**
+   * EB-618: the resolved offload serving one topic's uploads — its own
+   * override when one is installed, otherwise the live log-global
+   * offload. `undefined` when the topic is explicitly disabled
+   * (`null` override) or when neither is configured.
+   */
+  private effectiveSegmentOffload(topic: string): ResolvedSegmentOffload | undefined {
+    const override = this.topicSegmentOffloads.get(topic);
+    if (override === null) return undefined;
+    if (override !== undefined) return override;
+    return this.offload;
+  }
+
+  /**
+   * EB-618: the resolved offload serving one topic's readback — its own
+   * override when one is installed, otherwise the install config the
+   * topic last ran with (preserved across a disable, along EB-585),
+   * otherwise the log-global preserved install config. `undefined`
+   * when offload was never installed for the topic or the log.
+   */
+  private effectiveReadbackOffload(topic: string): ResolvedSegmentOffload | undefined {
+    const override = this.topicSegmentOffloads.get(topic);
+    if (override !== undefined && override !== null) return override;
+    const preserved = this.topicReadbackOffloads.get(topic);
+    if (preserved !== undefined) return preserved;
+    return this.readbackOffload;
+  }
+
+  /**
+   * EB-618: whether this log has any upload channel at all — the
+   * log-global offload, or any topic's own override. The archive
+   * pass's offload tail (`drainArchiveQueue`) reads this, so a log
+   * with only per-topic offload still uploads on the archive sweep.
+   */
+  private hasAnySegmentOffload(): boolean {
+    if (this.offload !== undefined) return true;
+    for (const override of this.topicSegmentOffloads.values()) {
+      if (override !== null) return true;
+    }
+    return false;
   }
 
   /**
@@ -4547,8 +4783,9 @@ export class DurableTopicLog {
     this.archivePendingSegmentsNow();
     // EB-163: newly archived segments go remote on the same background
     // pass. Never throws into the timer: a remote outage only counts
-    // failures, the next pass retries.
-    if (this.offload !== undefined) {
+    // failures, the next pass retries. EB-618: a log with only
+    // per-topic offload still uploads on the archive sweep.
+    if (this.hasAnySegmentOffload()) {
       try {
         this.offloadNow();
       } catch {
@@ -4635,9 +4872,45 @@ export class DurableTopicLog {
    * cannot redirect the keys this pass already computed.
    */
   offloadNow(): { uploaded: number; failed: number; keys: string[] } {
-    const offload = this.offload;
     const result = { uploaded: 0, failed: 0, keys: [] as string[] };
-    if (offload === undefined) return result;
+    // EB-618: one pass per effective offload config — a topic with its
+    // own override uploads under its own key space (own client,
+    // prefix, manifest), a disabled topic uploads nothing, uncovered
+    // topics share the log-global pass. Groups run sequentially and
+    // each loads its manifest fresh, so two topics sharing one key
+    // space merge into it instead of clobbering each other.
+    const groups = new Map<ResolvedSegmentOffload, ArchiveEntry[]>();
+    for (const entry of this.archives) {
+      const offload = this.effectiveSegmentOffload(entry.topic);
+      if (offload === undefined) continue;
+      const list = groups.get(offload);
+      if (list === undefined) groups.set(offload, [entry]);
+      else list.push(entry);
+    }
+    for (const [offload, entries] of groups) {
+      this.offloadEntries(offload, entries, result);
+    }
+    return result;
+  }
+
+  /**
+   * EB-163: uploads every archived segment in `entries` that the
+   * key space's remote manifest does not know yet, then trims local
+   * copies beyond the per-topic retain count. One `offloadNow` group
+   * (EB-618): all entries here share one effective offload config, so
+   * one manifest governs them. Idempotent: the same bytes always
+   * address the same remote key and the manifest is upserted by
+   * (topic, segmentId), so a retry or a second log over the same key
+   * space re-uploads harmlessly. A dry-run client only records
+   * intended keys — no manifest write, no local trim, no upload
+   * accounting. Never throws: per-segment failures are counted in
+   * `stats().offloadFailed` and retried on the next pass.
+   */
+  private offloadEntries(
+    offload: ResolvedSegmentOffload,
+    entries: ArchiveEntry[],
+    result: { uploaded: number; failed: number; keys: string[] },
+  ): void {
     const dryRun = offload.s3.isDryRun === true;
     let manifest: Map<string, RemoteOffloadManifestEntry>;
     try {
@@ -4647,16 +4920,16 @@ export class DurableTopicLog {
         // the segments it lists.
         this.offloadFailed += 1;
         result.failed += 1;
-        return result;
+        return;
       }
       manifest = loaded.entries;
     } catch {
       this.offloadFailed += 1;
       result.failed += 1;
-      return result;
+      return;
     }
     let manifestDirty = false;
-    for (const entry of this.archives) {
+    for (const entry of entries) {
       const id = `${entry.topic}\0${entry.segmentId}`;
       if (manifest.has(id)) continue;
       const key = this.remoteSegmentKey(entry, offload);
@@ -4714,7 +4987,6 @@ export class DurableTopicLog {
       }
     }
     if (!dryRun) this.trimLocalSegments(manifest);
-    return result;
   }
 
   /**
@@ -4760,8 +5032,10 @@ export class DurableTopicLog {
   ): DurableLogRecord[] {
     // EB-585: readback walks the preserved install config, not the
     // live one — a disable clears the live offload but must leave
-    // already-uploaded segments replayable.
-    const offload = this.readbackOffload as ResolvedSegmentOffload;
+    // already-uploaded segments replayable. EB-618: a topic with its
+    // own override reads back under the override's key space (or its
+    // preserved install config when disabled), never the global one.
+    const offload = this.effectiveReadbackOffload(segment.topic);
     const id = `${segment.topic}\0${segment.segmentId}`;
     // EB-218: serve from the local readback cache when this segment was
     // pulled before — sealed segments are immutable and hash-verified,
@@ -4774,12 +5048,15 @@ export class DurableTopicLog {
       this.readbackCache.set(id, cached);
       return cached.records.filter((rec) => rec.seq > fromSeqExclusive);
     }
-    const key = this.remoteSegmentKey(segment, offload);
     const refuse = (detail: string): Error =>
       new Error(
         `durable log S3 offload: segment ${segment.topic} ${segment.segmentId} ${detail} ` +
           '(refusing to truncate replay)',
       );
+    if (offload === undefined) {
+      throw refuse('has no offload configuration to read back from');
+    }
+    const key = this.remoteSegmentKey(segment, offload);
     const manifestEntry = this.loadRemoteManifest(offload).entries.get(id);
     if (manifestEntry === undefined) {
       throw refuse(`is not listed in the remote manifest (key ${key})`);
@@ -5414,7 +5691,11 @@ export class DurableTopicLog {
         bytes = undefined;
       }
       if (bytes === undefined) {
-        if (this.readbackOffload !== undefined) {
+        // EB-618: the topic's own offload (or its preserved install
+        // config) counts here too, not just the log-global one — a
+        // locally-trimmed segment uploaded under a per-topic key space
+        // still pulls back from there.
+        if (this.effectiveReadbackOffload(segment.topic) !== undefined) {
           // EB-163: locally trimmed — pull from the remote and verify
           // against the manifest hash. Throws explicitly on a missing
           // or tampered remote segment: never a silent gap in replay.
