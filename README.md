@@ -1375,7 +1375,20 @@ library.
   child log alone with `reviseNamespaceDurableLogRetainLocalSegments(namespace, n, actor?)` (EB-590):
   only that tenant's retain count moves — the root log and every sibling namespace keep theirs — with
   the same tightening/loosening, no-op, and audit rules, audited as
-  `durable_log_namespace_retain_local_segments_revised`. Replace the offload client
+  `durable_log_namespace_retain_local_segments_revised`. Retune one topic's local-retain count live
+  with `setTopicDurableLogRetainLocalSegments(topic, n, actor?)` (EB-613): only that topic's
+  archived segments trim under its own count — sibling topics keep following the live global count,
+  and an overridden topic no longer follows later global moves (the override pins it) until cleared
+  with `undefined`, which falls back to the live global value; tightening trims the topic's local
+  segments to the new bound at once (only segments the manifest confirms as remote), loosening
+  governs from the next offload pass. It fans out to the root log and every namespace child log
+  with offload installed (a namespace registered later opens with the live mapping), requires the
+  same gates, and is audited as `topic_durable_log_retain_local_segments_revised` (`{ topic,
+  retainLocalSegments, oldRetainLocalSegments }`, `Infinity` recorded as `null` — the first
+  revision of a topic reports the live global count as its previous count); an identical revision
+  is a no-op with no audit. `getTopicDurableLogRetainLocalSegments(topic)` /
+  `listTopicDurableLogRetainLocalSegments()` observe the live overrides; revisions are live-only —
+  a restart clears every per-topic override. Replace the offload client
   live with `setDurableLogSegmentOffloadClient(s3, actor?)` (EB-399):
   only the transport moves — the key prefix, namespace,
   `retainLocalSegments`, readback-cache bounds, and segment rotation are

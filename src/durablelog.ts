@@ -614,11 +614,12 @@ export interface ReadbackCacheLimits {
 
 /**
  * EB-362: the construction-time rule for the local-retain segment
- * count, shared by `resolveSegmentOffloadOptions` and
- * `retuneRetainLocalSegments`: a non-negative integer or `Infinity`,
+ * count, shared by `resolveSegmentOffloadOptions`,
+ * `retuneRetainLocalSegments`, and `setTopicRetainLocalSegments`
+ * (EB-613, which reuses it for per-topic overrides): a non-negative integer or `Infinity`,
  * else `RangeError`.
  */
-function assertValidRetainLocalSegments(value: unknown): void {
+export function assertValidRetainLocalSegments(value: unknown): void {
   if (!(value === Infinity || (Number.isInteger(value) && (value as number) >= 0))) {
     throw new RangeError('segmentOffload.retainLocalSegments must be a non-negative integer or Infinity');
   }
@@ -1932,6 +1933,17 @@ export class DurableTopicLog {
    */
   private readonly topicPublishDedupMaxEntries = new Map<string, number>();
   /**
+   * EB-613: per-topic S3 offload local-retain segment counts, exact
+   * topics only. A topic present here keeps that many of its newest
+   * archived segments local instead of the bus-global
+   * `retainLocalSegments` — and no longer follows later global moves
+   * (the override pins it) until cleared. Absent topics keep following
+   * the live global value. Runtime-only: restart recovery does not
+   * restore it — the bus re-applies its live mapping on first access
+   * (namespace child logs included).
+   */
+  private readonly topicRetainLocalSegments = new Map<string, number>();
+  /**
    * EB-612: journal lines per concrete topic — the per-topic counting
    * point the publish-dedup compact trigger reads. Incremented per
    * appended / recovered line, rebuilt from the kept claims on compact
@@ -2435,6 +2447,107 @@ export class DurableTopicLog {
    */
   private effectivePublishDedupMaxEntries(topic: string): number {
     return this.topicPublishDedupMaxEntries.get(topic) ?? this.publishDedupMaxEntries;
+  }
+
+  /**
+   * Installs one topic's S3 offload local-retain segment count
+   * (EB-613): how many newest archived segments of that topic stay
+   * local after upload — `undefined` clears the topic's override and
+   * it falls back to the live bus-global `retainLocalSegments`, the
+   * same clear semantic as `setTopicPublishDedupMaxEntries`.
+   * Returns the previous override (`undefined` when the topic followed
+   * the global count). Throws `RangeError` for an illegal value
+   * (reusing the construction-time rule
+   * `assertValidRetainLocalSegments`: a non-negative integer or
+   * `Infinity`), leaving the live override exactly as it was.
+   *
+   * Fail-closed: a log constructed without `segmentOffload` refuses
+   * outright — install offload first with `installSegmentOffload`
+   * (EB-571); there is no offload (no S3 client, no remote manifest)
+   * for the retention to serve. The bus enforces the same gate as
+   * `setTopicDurableLogRetainLocalSegments` and records the change in
+   * the subscription audit log
+   * (`topic_durable_log_retain_local_segments_revised`).
+   *
+   * Only that topic's retain count moves: the S3 client, key prefix,
+   * namespace, readback-cache bounds, segment rotation, the global
+   * retain count, and every sibling topic's count are untouched.
+   * Tightening takes effect at once — the topic's local segments are
+   * trimmed to the new bound here (least-recently-used first, only
+   * segments the remote manifest confirms as uploaded), so a tightened
+   * topic never keeps local copies over the new bound waiting for the
+   * next offload pass; loosening simply allows more local copies and
+   * governs from the next `offloadNow` pass. A count of 0 keeps
+   * nothing local (archived segments are deleted locally once the
+   * manifest confirms them remote, and reads fall back to remote
+   * readback); `Infinity` restores full retention (the construction
+   * default). A revision identical to the topic's current override
+   * (including clearing a topic that holds no override) is a no-op
+   * returning the current override. Clearing an override whose topic
+   * was looser than the live global count tightens the topic to the
+   * global bound at once, like a direct tightening.
+   *
+   * Trimming is fail-soft, along `retuneRetainLocalSegments`: when
+   * the remote manifest cannot be read (transport failure, or a
+   * corrupt manifest the pass must not overwrite), the override still
+   * moves and the trim is deferred to the next automatic `offloadNow`
+   * pass, counted in `stats().offloadFailed`. A dry-run S3 client
+   * never trims (along `offloadNow`, which never trims for a rehearsal
+   * either).
+   */
+  setTopicRetainLocalSegments(
+    topic: string,
+    retain: number | undefined,
+  ): number | undefined {
+    if (this.offload === undefined) {
+      throw new RangeError(
+        'DurableTopicLog.setTopicRetainLocalSegments requires segmentOffload to be enabled: use installSegmentOffload to enable offload',
+      );
+    }
+    if (retain !== undefined) assertValidRetainLocalSegments(retain);
+    const previous = this.topicRetainLocalSegments.get(topic);
+    if (retain === previous) return previous;
+    const global = this.offload.retainLocalSegments;
+    const oldEffective = previous ?? global;
+    const newEffective = retain ?? global;
+    if (retain === undefined) this.topicRetainLocalSegments.delete(topic);
+    else this.topicRetainLocalSegments.set(topic, retain);
+    // EB-613: tightening applies at once — trim to the new bound now.
+    // A dry-run client never trims (along `offloadNow`).
+    if (newEffective < oldEffective && this.offload.s3.isDryRun !== true) {
+      try {
+        const loaded = this.loadRemoteManifest();
+        if (loaded.corrupt) {
+          // Fail closed on the manifest, fail-soft on the revision:
+          // the override already moved; the trim is deferred to the
+          // next pass.
+          this.offloadFailed += 1;
+        } else {
+          this.trimLocalSegments(loaded.entries);
+        }
+      } catch {
+        this.offloadFailed += 1;
+      }
+    }
+    return previous;
+  }
+
+  /** EB-613: the per-topic local-retain override for one exact topic, if any. */
+  topicRetainLocal(topic: string): number | undefined {
+    return this.topicRetainLocalSegments.get(topic);
+  }
+
+  /**
+   * EB-613: the local-retain segment count in force for one topic —
+   * its own override when one is installed, otherwise the live global
+   * count. The offload pass's `trimLocalSegments` reads this, so an
+   * overridden topic ignores later global moves until cleared, exactly
+   * like the EB-612 publish-dedup override.
+   */
+  private effectiveRetainLocalSegments(topic: string): number {
+    return (
+      this.topicRetainLocalSegments.get(topic) ?? (this.offload as ResolvedSegmentOffload).retainLocalSegments
+    );
   }
 
   /**
@@ -4225,10 +4338,12 @@ export class DurableTopicLog {
    * — the segment remains known and replayable from the remote.
    */
   private trimLocalSegments(manifest: Map<string, RemoteOffloadManifestEntry>): void {
-    const offload = this.offload as ResolvedSegmentOffload;
-    const keep = offload.retainLocalSegments;
-    if (keep === Infinity) return;
-    for (const segments of this.archivesByTopic.values()) {
+    for (const [topic, segments] of this.archivesByTopic) {
+      // EB-613: a topic with its own override trims under the override,
+      // otherwise under the live global count — the offload pass's
+      // per-topic trimming point.
+      const keep = this.effectiveRetainLocalSegments(topic);
+      if (keep === Infinity) continue;
       const ordered = [...segments].sort((a, b) => b.seqStart - a.seqStart);
       for (let i = keep; i < ordered.length; i++) {
         const entry = ordered[i];

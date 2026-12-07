@@ -173,7 +173,7 @@ import {
   type RemediationActionResult,
   type RemediationReport,
 } from './remediate.ts';
-import { DurableTopicLog, NAMESPACE_LOG_KEY_PREFIX, assertValidDurableLogPublishDedupMaxEntries, type DurableLogRecord, type ForkTopicOptions, type ForkTopicResult, type MergeTopicsResult, type ReadbackCacheLimits, type SegmentChainReport, type SegmentChecksumFailure, type SegmentOffloadOptions, type SegmentRotationOptions, type SplitTopicPredicate, type SplitTopicsResult } from './durablelog.ts';
+import { DurableTopicLog, NAMESPACE_LOG_KEY_PREFIX, assertValidDurableLogPublishDedupMaxEntries, assertValidRetainLocalSegments, type DurableLogRecord, type ForkTopicOptions, type ForkTopicResult, type MergeTopicsResult, type ReadbackCacheLimits, type SegmentChainReport, type SegmentChecksumFailure, type SegmentOffloadOptions, type SegmentRotationOptions, type SplitTopicPredicate, type SplitTopicsResult } from './durablelog.ts';
 import { exportTopicData as exportTopicDataFromLog, importTopicData as importTopicDataIntoLog, type ImportTopicDataResult } from './topic-data-export.ts';
 import {
   OutboxRelay,
@@ -19475,6 +19475,23 @@ export class EventBus {
    */
   private topicDurableLogPublishDedupMaxEntries = new Map<string, number>();
   /**
+   * Per-topic durable-log S3 offload local-retain segment-count
+   * overrides (EB-613): maps a concrete topic name to its own
+   * `retainLocalSegments` count. A topic present here trims its local
+   * archived segments under its override and no longer follows later
+   * `setDurableLogRetainLocalSegments` moves (the override pins it)
+   * until cleared; a topic absent from the map keeps following the
+   * live global value. Live-only — a restart clears every per-topic
+   * override (unlike the bus-wide count, which restores its
+   * construction-time value), and there is no construction-time option
+   * for them. Tunable at runtime via
+   * `setTopicDurableLogRetainLocalSegments`, fanned out to the root
+   * log and every namespace child log with offload installed; a
+   * namespace registered later reads this live mapping when its child
+   * log opens.
+   */
+  private topicDurableLogRetainLocalSegments = new Map<string, number>();
+  /**
    * Bus-level global publish rate limiter (EB-180, see
    * `EventBusOptions.globalPublishRateLimit`). `undefined` when
    * unconfigured — the publish path then pays a single `undefined`
@@ -27259,6 +27276,180 @@ export class EventBus {
         oldRetainLocalSegments: old === Infinity ? null : old,
       },
     });
+  }
+
+  /**
+   * (EB-613): `setTopicDurableLogRetainLocalSegments(topic, retainLocalSegments, actor?)`
+   * retunes one topic's durable-log S3 offload local-retain segment
+   * count live — how many newest archived segments of that topic stay
+   * local after upload (see `EventBusOptions.durableLogSegmentOffload`,
+   * EB-163; default `Infinity` — the remote is a pure replica) —
+   * without moving any sibling topic or the live global count.
+   *
+   * Only that topic's retain count moves — the S3 client, key prefix,
+   * namespace, readback-cache bounds, segment rotation, the global
+   * retain count, and every sibling topic's count are untouched.
+   * Tightening takes effect at once: the topic's local segments beyond
+   * the new bound are deleted now (least-recently-used first, only
+   * segments the remote manifest confirms as uploaded), so a tightened
+   * topic never keeps local copies over the new bound waiting for the
+   * next offload pass; loosening simply allows more local copies and
+   * governs from the next `offloadNow` pass. A count of 0 keeps
+   * nothing local (archived segments are deleted locally once the
+   * manifest confirms them remote — reads fall back to remote
+   * readback); `Infinity` restores full retention. Pass `undefined`
+   * to clear the topic's override and fall back to the live global
+   * value, the same clear semantic as
+   * `setTopicDurableLogPublishDedupMaxEntries` (EB-612). Clearing an
+   * override whose topic was looser than the live global count
+   * tightens the topic to the global bound at once, like a direct
+   * tightening.
+   *
+   * An overridden topic no longer follows later
+   * `setDurableLogRetainLocalSegments` moves — the override pins it —
+   * while uncovered topics keep following the live global value. The
+   * change applies to the root log and every namespace child log with
+   * offload installed (EB-579 — a child log without offload has
+   * nothing to retune), and is recorded in the subscription audit log
+   * as `topic_durable_log_retain_local_segments_revised` (with the
+   * topic and the previous and new counts in `detail`; `Infinity` is
+   * recorded as `null`, since JSON has no `Infinity` — the first
+   * revision of a topic reports the live global value as its previous
+   * count, since that is what the topic was following). A namespace
+   * registered after the revision opens its child log with the live
+   * bus mapping, like every other durable-log option.
+   * `getStats().durableLog` stays global — per-topic state is observed
+   * through `getTopicDurableLogRetainLocalSegments` /
+   * `listTopicDurableLogRetainLocalSegments`.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
+   * retune and throws `RangeError` — unlike the construction-time
+   * option, which is silently ignored without a dir, a revision
+   * explicitly refuses. A bus constructed without
+   * `durableLogSegmentOffload` also throws `RangeError`: install
+   * offload first with `setDurableLogSegmentOffload` (EB-571) — there
+   * is no S3 client or remote manifest for the retention to serve. A
+   * bad topic or an illegal value throws `RangeError` with the live
+   * overrides and the audit log untouched: validation reuses the
+   * construction-time rule (`assertValidRetainLocalSegments`: a
+   * non-negative integer or `Infinity`). A revision identical to the
+   * topic's current override (including clearing a topic that holds
+   * no override) is a no-op with no audit — installing the live global
+   * value as an override still counts as a change, since it pins the
+   * topic against later global moves. When the remote manifest cannot
+   * be read, the override still moves and the trim is deferred to the
+   * next automatic offload pass (counted in
+   * `getStats().durableLog.offloadFailed`); a dry-run S3 client never
+   * trims.
+   *
+   * The revision itself is live-only: a restart clears every per-topic
+   * override (there is no construction-time option for them).
+   *
+   * Orthogonal to EB-590 (that retunes one namespace's child log —
+   * this one topic's; the same retain count at a different
+   * granularity), to EB-362 (that retunes the retain count on the root
+   * log and every namespace child log at once — this one topic's
+   * alone), to EB-611 (that retunes the per-topic byte-retention bound
+   * — this the post-offload local segment retention; the same per-topic
+   * granularity, a different dimension), and to EB-388 (that retunes
+   * the per-topic age bound — this the local segment count).
+   *
+   * Throws `RangeError` for a bad actor, for an empty topic, for an
+   * illegal count, when the bus has no durable log (neither
+   * constructed with `durableLogDir` nor enabled live via
+   * `setDurableLog`, EB-567), or when the bus was constructed without
+   * `durableLogSegmentOffload`.
+   */
+  setTopicDurableLogRetainLocalSegments(
+    topic: string,
+    retainLocalSegments: number | undefined,
+    actor = 'system',
+  ): void {
+    assertValidActor(actor, 'setTopicDurableLogRetainLocalSegments');
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'setTopicDurableLogRetainLocalSegments requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (typeof topic !== 'string' || topic.length === 0) {
+      throw new RangeError('topic must be a non-empty string');
+    }
+    const current = log.currentRetainLocalSegments();
+    if (current === undefined) {
+      throw new RangeError(
+        'setTopicDurableLogRetainLocalSegments requires EventBusOptions.durableLogSegmentOffload to be set: use setDurableLogSegmentOffload to enable offload live',
+      );
+    }
+    if (retainLocalSegments !== undefined) {
+      assertValidRetainLocalSegments(retainLocalSegments);
+    }
+    const previous = this.topicDurableLogRetainLocalSegments.get(topic);
+    // Re-affirming the topic's current override is a no-op: no retune,
+    // no audit. (Installing the live global value still counts: it pins
+    // the topic against later global moves.)
+    if (retainLocalSegments === previous) {
+      return;
+    }
+    const oldRetainLocalSegments = previous ?? current;
+    if (retainLocalSegments === undefined) {
+      this.topicDurableLogRetainLocalSegments.delete(topic);
+    } else {
+      this.topicDurableLogRetainLocalSegments.set(topic, retainLocalSegments);
+    }
+    log.setTopicRetainLocalSegments(topic, retainLocalSegments);
+    for (const child of this.namespaceLogs.values()) {
+      // EB-579: a namespace child log with offload installed follows
+      // the revision; one without offload has nothing to retune.
+      if (child.currentRetainLocalSegments() !== undefined) {
+        child.setTopicRetainLocalSegments(topic, retainLocalSegments);
+      }
+    }
+    this.auditSubscription({
+      action: 'topic_durable_log_retain_local_segments_revised',
+      actor,
+      detail: {
+        topic,
+        retainLocalSegments:
+          retainLocalSegments === undefined || retainLocalSegments === Infinity
+            ? null
+            : retainLocalSegments,
+        oldRetainLocalSegments:
+          oldRetainLocalSegments === Infinity ? null : oldRetainLocalSegments,
+      },
+    });
+  }
+
+  /**
+   * Returns the live per-topic durable-log S3 offload local-retain
+   * segment-count override for one concrete topic (EB-613):
+   * `undefined` means no override is installed and the topic follows
+   * the live bus-global value (`setDurableLogRetainLocalSegments`).
+   * Mirrors the value `setTopicDurableLogRetainLocalSegments` last
+   * installed for the topic.
+   */
+  getTopicDurableLogRetainLocalSegments(topic: string): number | undefined {
+    return this.topicDurableLogRetainLocalSegments.get(topic);
+  }
+
+  /**
+   * Lists every per-topic durable-log S3 offload local-retain
+   * segment-count override currently installed (EB-613), in
+   * installation order — one row per concrete topic with an override.
+   * Topics without an override (following the live global value) are
+   * not listed. The returned rows are fresh objects, so mutating them
+   * cannot move a live override.
+   */
+  listTopicDurableLogRetainLocalSegments(): Array<{
+    topic: string;
+    retainLocalSegments: number;
+  }> {
+    return [...this.topicDurableLogRetainLocalSegments.entries()].map(
+      ([topic, retainLocalSegments]) => ({
+        topic,
+        retainLocalSegments,
+      }),
+    );
   }
 
   /**
@@ -38191,6 +38382,15 @@ export class EventBus {
       // the EB-388 age overrides above.
       for (const [topic, maxEntries] of this.topicDurableLogPublishDedupMaxEntries) {
         child.setTopicPublishDedupMaxEntries(topic, maxEntries);
+      }
+      // EB-613: a namespace registered after a per-topic local-retain
+      // override opens its child log with the live bus mapping, like
+      // the EB-612 overrides above — a child log without offload has
+      // nothing to retune (EB-579).
+      if (child.currentRetainLocalSegments() !== undefined) {
+        for (const [topic, retain] of this.topicDurableLogRetainLocalSegments) {
+          child.setTopicRetainLocalSegments(topic, retain);
+        }
       }
       // A restarted bus reopens the namespace's on-disk history: reseed
       // the bus-side sequence/stats cursors from it, like the root log's
