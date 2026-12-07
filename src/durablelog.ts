@@ -2095,6 +2095,22 @@ export class DurableTopicLog {
    * access (namespace child logs included).
    */
   private readonly topicKeyCompactions = new Map<string, boolean>();
+  /**
+   * EB-617: per-topic readback-cache bounds, exact topics only. A topic
+   * present here caches its remotely-pulled segments under its own
+   * bounds instead of the log-global `readbackCacheMaxSegments` /
+   * `readbackCacheMaxBytes` — and no longer follows later global moves
+   * (the override pins it, along EB-612/613/614/616) until cleared.
+   * Absent topics keep following the live global bounds. Unlike the
+   * EB-615 rotation map, an override here DOES pin the topic against
+   * later global moves: a full `retuneReadbackCache` only moves the
+   * log-global bounds, and the per-topic read
+   * (`currentTopicReadbackCacheLimits`) keeps preferring the override.
+   * Runtime-only: restart recovery does not restore it — the bus
+   * re-applies its live mapping on first access (namespace child logs
+   * included).
+   */
+  private readonly topicReadbackCacheLimits = new Map<string, ReadbackCacheLimits>();
   /** Clock source for the retention cutoff; defaults to `Date.now`. */
   private readonly now: () => number;
   /** Records evicted by time-based retention, across compactions. */
@@ -2504,6 +2520,101 @@ export class DurableTopicLog {
    */
   currentTopicKeyCompaction(topic: string): boolean {
     return this.topicKeyCompactions.get(topic) ?? this.keyCompaction;
+  }
+
+  /**
+   * Changes the per-topic readback-cache bounds for one exact topic at
+   * runtime (EB-617). Pass `undefined` to clear the topic's override
+   * and fall back to the live log-global bounds, the same clear
+   * semantic as `setTopicMaxAgeMs`. Returns the previous override
+   * (`undefined` when the topic followed the global bounds). Throws
+   * `RangeError` for an illegal value (reusing the construction-time
+   * rule `assertValidReadbackCacheLimits`: both bounds non-negative
+   * integers), leaving the live override exactly as it was. The change
+   * takes effect at once: tightening prunes that topic's cached
+   * segments to the new bounds here (least-recently-used first), while
+   * loosening governs from the next insert. A bound of 0 disables that
+   * topic's cache (the prune empties it, and `cacheReadbackSegment`
+   * refuses every later insert for the topic while either bound is 0);
+   * a single segment larger than the byte bound is never cached. The
+   * bus wraps this as `setTopicDurableLogReadbackCache` and records
+   * the change in the subscription audit log
+   * (`topic_durable_log_readback_cache_revised`).
+   *
+   * Fail-closed: a log constructed without `segmentOffload` refuses
+   * outright — install offload first with `installSegmentOffload`
+   * (EB-571); there is no offload (no S3 client, no remote key space)
+   * for the cache to serve. The bus enforces the same gate as
+   * `setTopicDurableLogReadbackCache`.
+   */
+  setTopicReadbackCacheLimits(
+    topic: string,
+    limits: ReadbackCacheLimits | undefined,
+  ): ReadbackCacheLimits | undefined {
+    if (this.offload === undefined) {
+      throw new RangeError(
+        'DurableTopicLog.setTopicReadbackCacheLimits requires segmentOffload to be enabled: use installSegmentOffload to enable offload',
+      );
+    }
+    if (limits !== undefined) {
+      assertValidReadbackCacheLimits(
+        limits.readbackCacheMaxSegments,
+        limits.readbackCacheMaxBytes,
+      );
+    }
+    const previous = this.topicReadbackCacheLimits.get(topic);
+    if (limits === undefined) this.topicReadbackCacheLimits.delete(topic);
+    else this.topicReadbackCacheLimits.set(topic, { ...limits });
+    // EB-617: tightening applies at once — prune this topic's cached
+    // segments to the bounds now in force for it (its override, else
+    // the live global bounds); clearing falls back to the global bounds
+    // and prunes to those.
+    this.pruneReadbackCacheForTopic(topic);
+    return previous === undefined ? undefined : { ...previous };
+  }
+
+  /** EB-617: the per-topic readback-cache override for one exact topic, if any. */
+  topicReadbackCache(topic: string): ReadbackCacheLimits | undefined {
+    const override = this.topicReadbackCacheLimits.get(topic);
+    return override === undefined ? undefined : { ...override };
+  }
+
+  /**
+   * EB-617: the readback-cache bounds in force for one topic — its own
+   * override when one is installed, otherwise the live global bounds
+   * (`undefined` when offload is not enabled on this log, so there is
+   * no cache to bound). The insert path (`cacheReadbackSegment`) and
+   * the per-topic prune read the same effective bounds, so an
+   * overridden topic caches on its own schedule while an uncovered topic
+   * keeps following the live global bounds — and inside a namespace
+   * child log the topic override wins over the namespace's own bounds
+   * (the child's `offload` is the namespace override), exactly like the
+   * EB-388 age override in `applyRetention`.
+   */
+  currentTopicReadbackCacheLimits(topic: string): ReadbackCacheLimits | undefined {
+    const override = this.topicReadbackCacheLimits.get(topic);
+    if (override !== undefined) return { ...override };
+    return this.currentReadbackCacheLimits();
+  }
+
+  /**
+   * EB-617: the readback-cache bounds governing one topic's cache
+   * inserts and prunes — its own override when one is installed,
+   * otherwise the bounds of the offload the log last ran with
+   * (`readbackOffload`, EB-585: a live disable clears the live offload
+   * but leaves already-uploaded segments replayable under the preserved
+   * install bounds, overrides included). `undefined` when offload was
+   * never installed on this log.
+   */
+  private effectiveReadbackCacheLimits(topic: string): ReadbackCacheLimits | undefined {
+    const offload = this.readbackOffload;
+    if (offload === undefined) return undefined;
+    const override = this.topicReadbackCacheLimits.get(topic);
+    if (override !== undefined) return { ...override };
+    return {
+      readbackCacheMaxSegments: offload.readbackCacheMaxSegments,
+      readbackCacheMaxBytes: offload.readbackCacheMaxBytes,
+    };
   }
 
   /**
@@ -3436,21 +3547,64 @@ export class DurableTopicLog {
    * Shared by `retuneReadbackCache`; the insert path keeps its own
    * pre-insert eviction loop (`cacheReadbackSegment`), which must
    * account for the incoming segment's bytes before inserting.
+   *
+   * EB-617: each topic's cached entries are pruned to the bounds in
+   * force for that topic (its override, else the live global bounds),
+   * so a global retune never evicts an overridden topic's entries that
+   * its own bounds still allow. With no overrides installed this is
+   * exactly the old global prune, one topic at a time.
    */
   private pruneReadbackCache(): void {
     const offload = this.offload;
     if (offload === undefined) return;
-    const maxSegments = offload.readbackCacheMaxSegments;
-    const maxBytes = offload.readbackCacheMaxBytes;
+    const topics = new Set<string>();
+    for (const id of this.readbackCache.keys()) {
+      topics.add(id.slice(0, id.indexOf('\0')));
+    }
+    for (const topic of topics) {
+      this.pruneReadbackCacheForTopic(topic);
+    }
+  }
+
+  /**
+   * EB-617: prunes one topic's readback-cached segments to the bounds
+   * in force for that topic (its override, else the live global bounds
+   * — or the preserved install bounds after a live disable, EB-585),
+   * least-recently-used first, until both bounds hold. Other topics'
+   * entries are untouched: a tightened topic never evicts a sibling's
+   * segments. A bound of 0 empties the topic's cache entirely.
+   */
+  private pruneReadbackCacheForTopic(topic: string): void {
+    const limits = this.effectiveReadbackCacheLimits(topic);
+    if (limits === undefined) return;
+    const prefix = `${topic}\0`;
+    let count = 0;
+    let bytes = 0;
+    for (const [id, entry] of this.readbackCache) {
+      if (id.startsWith(prefix)) {
+        count += 1;
+        bytes += entry.bytes;
+      }
+    }
     while (
-      this.readbackCache.size > 0 &&
-      (this.readbackCache.size > maxSegments || this.readbackCacheBytes > maxBytes)
+      count > 0 &&
+      (count > limits.readbackCacheMaxSegments || bytes > limits.readbackCacheMaxBytes)
     ) {
-      const oldest = this.readbackCache.keys().next();
-      if (oldest.done) break;
-      const evicted = this.readbackCache.get(oldest.value);
-      this.readbackCache.delete(oldest.value);
-      if (evicted !== undefined) this.readbackCacheBytes -= evicted.bytes;
+      let oldestId: string | undefined;
+      for (const id of this.readbackCache.keys()) {
+        if (id.startsWith(prefix)) {
+          oldestId = id;
+          break;
+        }
+      }
+      if (oldestId === undefined) break;
+      const evicted = this.readbackCache.get(oldestId);
+      this.readbackCache.delete(oldestId);
+      if (evicted !== undefined) {
+        this.readbackCacheBytes -= evicted.bytes;
+        bytes -= evicted.bytes;
+      }
+      count -= 1;
     }
   }
 
@@ -4662,7 +4816,7 @@ export class DurableTopicLog {
     this.parseArchivedSegmentText(text, segment.topic, -1, records);
     this.s3Readbacks += 1;
     this.s3ReadbackBytes += bytes.length;
-    this.cacheReadbackSegment(id, records, bytes.length);
+    this.cacheReadbackSegment(id, segment.topic, records, bytes.length);
     return records.filter((rec) => rec.seq > fromSeqExclusive);
   }
 
@@ -4672,22 +4826,53 @@ export class DurableTopicLog {
    * both the segment-count and downloaded-byte budgets hold. A cache
    * bound of 0 disables caching; a segment larger than the whole byte
    * budget is never cached.
+   *
+   * EB-617: the budgets — and the entries counted against them — are
+   * the topic's own (its override, else the global bounds), so a hot
+   * topic amplified past the global bound really holds more segments,
+   * and a disabled topic holds none, without moving any sibling
+   * topic's entries.
    */
-  private cacheReadbackSegment(id: string, records: DurableLogRecord[], bytes: number): void {
+  private cacheReadbackSegment(
+    id: string,
+    topic: string,
+    records: DurableLogRecord[],
+    bytes: number,
+  ): void {
     // EB-585: the cache bounds come from the preserved install config,
     // so a segment pulled after a live disable is still bounded and
     // cached exactly as before it.
-    const offload = this.readbackOffload as ResolvedSegmentOffload;
-    const maxSegments = offload.readbackCacheMaxSegments;
-    const maxBytes = offload.readbackCacheMaxBytes;
+    const limits = this.effectiveReadbackCacheLimits(topic);
+    if (limits === undefined) return;
+    const maxSegments = limits.readbackCacheMaxSegments;
+    const maxBytes = limits.readbackCacheMaxBytes;
     if (maxSegments === 0 || maxBytes === 0) return;
     if (bytes > maxBytes) return;
-    while (this.readbackCache.size >= maxSegments || this.readbackCacheBytes + bytes > maxBytes) {
-      const oldest = this.readbackCache.keys().next();
-      if (oldest.done) break;
-      const evicted = this.readbackCache.get(oldest.value);
-      this.readbackCache.delete(oldest.value);
-      if (evicted !== undefined) this.readbackCacheBytes -= evicted.bytes;
+    const prefix = `${topic}\0`;
+    let topicCount = 0;
+    let topicBytes = 0;
+    for (const [key, entry] of this.readbackCache) {
+      if (key.startsWith(prefix)) {
+        topicCount += 1;
+        topicBytes += entry.bytes;
+      }
+    }
+    while (topicCount >= maxSegments || topicBytes + bytes > maxBytes) {
+      let oldestId: string | undefined;
+      for (const key of this.readbackCache.keys()) {
+        if (key.startsWith(prefix)) {
+          oldestId = key;
+          break;
+        }
+      }
+      if (oldestId === undefined) break;
+      const evicted = this.readbackCache.get(oldestId);
+      this.readbackCache.delete(oldestId);
+      if (evicted !== undefined) {
+        this.readbackCacheBytes -= evicted.bytes;
+        topicBytes -= evicted.bytes;
+      }
+      topicCount -= 1;
     }
     this.readbackCache.set(id, { records, bytes });
     this.readbackCacheBytes += bytes;

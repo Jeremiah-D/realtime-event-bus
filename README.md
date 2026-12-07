@@ -1403,7 +1403,21 @@ library.
   (least-recently-used first), loosening governs from the next insert; it requires a durable log (constructed with `durableLogDir` or enabled live via `setDurableLog`, EB-567) and a bus with `durableLogSegmentOffload` (constructed with it or enabled live via `setDurableLogSegmentOffload`, EB-571), follows to every namespace child log with offload installed (EB-579), and is audited
   as `durable_log_readback_cache_revised` (old and new bounds); an identical revision is a
   no-op with no audit, and the live bounds are visible in
-  `getStats().durableLog.readbackCacheMaxSegments` / `readbackCacheMaxBytes`. Retune the local
+  `getStats().durableLog.readbackCacheMaxSegments` / `readbackCacheMaxBytes`. Retune one topic's
+  cache bounds live with `setTopicDurableLogReadbackCache(topic, patch, actor?)` (EB-617): only
+  that topic's remotely-pulled segments cache under its own bounds — sibling topics keep following
+  the live global bounds, and an overridden topic no longer follows later global moves (the
+  override pins it) until cleared with `undefined`, which falls back to the live global value;
+  tightening prunes the topic's cached segments to the new bounds at once (least-recently-used
+  first), loosening governs from the next insert, and either bound 0 disables that topic's cache.
+  It fans out to the root log and every namespace child log with offload installed (a namespace
+  registered later opens with the live mapping), requires the same gates, and is audited as
+  `topic_durable_log_readback_cache_revised` (`{ topic, readbackCacheMaxSegments,
+  oldReadbackCacheMaxSegments, readbackCacheMaxBytes, oldReadbackCacheMaxBytes }`, `null` when
+  cleared — the first revision of a topic reports the live global bounds as its previous bounds);
+  an identical revision is a no-op with no audit.
+  `getTopicDurableLogReadbackCache(topic)` / `listTopicDurableLogReadbackCaches()` observe the
+  live overrides; revisions are live-only — a restart clears every per-topic override. Retune the local
   retain count live with `setDurableLogRetainLocalSegments(n, actor?)` (EB-362): tightening
   deletes local copies beyond the new bound at once (least-recently-used first, only segments
   the manifest confirms as remote), loosening governs from the next offload pass; `0` keeps

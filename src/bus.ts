@@ -19555,6 +19555,28 @@ export class EventBus {
    */
   private topicDurableLogKeyCompactions = new Map<string, boolean>();
   /**
+   * Per-topic durable-log S3 readback-cache overrides (EB-617): maps a
+   * concrete topic name to its own readback-cache bounds
+   * (`readbackCacheMaxSegments` / `readbackCacheMaxBytes`). A topic
+   * present here caches its remotely-pulled segments under its override
+   * and no longer follows later `setDurableLogReadbackCache` moves (the
+   * override pins it, along EB-612/613/614/616) until cleared; a topic
+   * absent from the map keeps following the live global bounds.
+   * Live-only — a restart clears every per-topic override (unlike the
+   * bus-wide bounds, which restore their construction-time values), and
+   * there is no construction-time option for them. Tunable at runtime
+   * via `setTopicDurableLogReadbackCache`, fanned out to the root log
+   * and every namespace child log with offload installed; a namespace
+   * registered later reads this live mapping when its child log opens.
+   *
+   * DIVERGENCE from EB-615 (pinned in the EB-617 tests): a per-topic
+   * rotation override does NOT pin — a full
+   * `setDurableLogSegmentRotation` clears every per-topic rotation
+   * override (the EB-591 per-namespace precedent) — but a per-topic
+   * readback-cache override DOES pin, like the EB-612/613/614/616 maps.
+   */
+  private topicDurableLogReadbackCaches = new Map<string, ReadbackCacheLimits>();
+  /**
    * Bus-level global publish rate limiter (EB-180, see
    * `EventBusOptions.globalPublishRateLimit`). `undefined` when
    * unconfigured — the publish path then pays a single `undefined`
@@ -26644,6 +26666,219 @@ export class EventBus {
       ([topic, enabled]) => ({
         topic,
         enabled,
+      }),
+    );
+  }
+
+  /**
+   * Retunes the durable log's S3 readback-cache bounds for one concrete
+   * topic at runtime (EB-617).
+   * `setTopicDurableLogReadbackCache(topic, patch, actor?)` installs the
+   * topic's own cache bounds: how many remotely-pulled segments and how
+   * many downloaded bytes the local LRU cache may hold for that topic,
+   * without moving any sibling topic or the live global bounds. Pass
+   * `undefined` as `patch` to clear the topic's override and fall back
+   * to the live bus-global bounds, the same clear semantic as
+   * `setTopicDurableLogMaxAgeMs` (EB-388).
+   *
+   * A partial revision: only the fields `patch` provides move, the rest
+   * keep their live values — merged over the bounds in force for the
+   * topic (its override, else the live global bounds). Only the two
+   * bounds move — the S3 client, key prefix, namespace,
+   * `retainLocalSegments`, and segment rotation are untouched.
+   * Tightening takes effect at once: that topic's cached segments are
+   * pruned to the new bounds on revision (least-recently-used first),
+   * so a tightened topic never keeps entries over the new bound waiting
+   * for the next insert; loosening simply allows more capacity and
+   * governs from the next insert. A bound of 0 disables that topic's
+   * cache entirely (the prune empties it, and later readbacks for the
+   * topic download from the remote every time); a single segment larger
+   * than the byte bound is never cached.
+   *
+   * An overridden topic no longer follows later
+   * `setDurableLogReadbackCache` moves — the override pins it —
+   * while uncovered topics keep following the live global bounds.
+   * (DIVERGENCE from EB-615: a per-topic rotation override does NOT pin
+   * — a full `setDurableLogSegmentRotation` clears every per-topic
+   * rotation override, the EB-591 precedent — but a per-topic
+   * readback-cache override does pin, along EB-612/613/614/616.)
+   *
+   * The change applies to the root log and every namespace child log
+   * with offload installed (EB-579 — a child log without offload has
+   * nothing to retune), and is recorded in the subscription audit log
+   * as `topic_durable_log_readback_cache_revised` (with the topic and
+   * the previous and new bounds in `detail`; `null` when a bound is
+   * cleared, since JSON has no `undefined` — the first revision of a
+   * topic reports the live global bounds as its previous bounds, since
+   * that is what the topic was following). A namespace registered after
+   * the revision opens its child log with the live bus mapping, like
+   * every other durable-log option. `getStats().durableLog` stays
+   * global — per-topic state is observed through
+   * `getTopicDurableLogReadbackCache` /
+   * `listTopicDurableLogReadbackCaches`.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with
+   * `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has
+   * none to retune and throws `RangeError` — unlike the construction-time
+   * option, which is silently ignored without a dir, a revision
+   * explicitly refuses. A bus constructed without
+   * `durableLogSegmentOffload` also throws `RangeError`: install
+   * offload first with `setDurableLogSegmentOffload` (EB-571) — there
+   * is no S3 client or remote key space for the cache to serve. A bad
+   * topic or an illegal bound also throws `RangeError` with the live
+   * overrides and the audit log untouched: validation reuses the
+   * construction-time rule (`assertValidReadbackCacheLimits`: both
+   * bounds non-negative integers). A revision identical to the topic's
+   * current override (including clearing a topic that holds no
+   * override), or a patch with neither field, is a no-op with no audit
+   * — installing the live global bounds as an override still counts as
+   * a change, since it pins the topic against later global moves.
+   *
+   * The revision itself is live-only: a restart clears every per-topic
+   * override (there is no construction-time option for them), and
+   * already-evicted history stays evicted.
+   *
+   * Orthogonal to EB-361 (that retunes the bus-global cache bounds —
+   * this one topic's bounds alone; the same bounds at a different
+   * granularity), to EB-218 (that is the readback cache mechanism
+   * itself — this its per-topic bounds), to EB-613 (that retunes the
+   * per-topic offload local-retain count — this the readback cache),
+   * and to EB-612/614/615/616 (those retune the other per-topic
+   * dimensions — this the readback-cache bounds).
+   *
+   * Throws `RangeError` for a bad actor, for an empty topic, for an
+   * illegal bound, when the bus has no `durableLogDir`, or when the
+   * bus was constructed without `durableLogSegmentOffload`.
+   */
+  setTopicDurableLogReadbackCache(
+    topic: string,
+    patch: Partial<ReadbackCacheLimits> | undefined,
+    actor = 'system',
+  ): void {
+    assertValidActor(actor, 'setTopicDurableLogReadbackCache');
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'setTopicDurableLogReadbackCache requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (typeof topic !== 'string' || topic.length === 0) {
+      throw new RangeError('topic must be a non-empty string');
+    }
+    const current = log.currentReadbackCacheLimits();
+    if (current === undefined) {
+      throw new RangeError(
+        'setTopicDurableLogReadbackCache requires EventBusOptions.durableLogSegmentOffload to be set: use setDurableLogSegmentOffload to enable offload live',
+      );
+    }
+    const previous = this.topicDurableLogReadbackCaches.get(topic);
+    // Clearing: the topic falls back to the live global bounds.
+    if (patch === undefined) {
+      if (previous === undefined) {
+        return;
+      }
+      log.setTopicReadbackCacheLimits(topic, undefined);
+      this.topicDurableLogReadbackCaches.delete(topic);
+      for (const child of this.namespaceLogs.values()) {
+        if (child.currentReadbackCacheLimits() !== undefined) {
+          child.setTopicReadbackCacheLimits(topic, undefined);
+        }
+      }
+      this.auditSubscription({
+        action: 'topic_durable_log_readback_cache_revised',
+        actor,
+        detail: {
+          topic,
+          readbackCacheMaxSegments: null,
+          oldReadbackCacheMaxSegments: previous.readbackCacheMaxSegments,
+          readbackCacheMaxBytes: null,
+          oldReadbackCacheMaxBytes: previous.readbackCacheMaxBytes,
+        },
+      });
+      return;
+    }
+    if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new RangeError('setTopicDurableLogReadbackCache: patch must be an object');
+    }
+    // Nothing to revise: no-op, no audit.
+    if (!('readbackCacheMaxSegments' in patch) && !('readbackCacheMaxBytes' in patch)) {
+      return;
+    }
+    // The bounds in force for the topic before this revision — its
+    // override, else the live global bounds. Merging over them reuses
+    // the construction-time gate (via the journal setter below), so an
+    // illegal value leaves the live overrides and the audit log
+    // untouched.
+    const effective = previous ?? current;
+    const merged: ReadbackCacheLimits = {
+      readbackCacheMaxSegments:
+        patch.readbackCacheMaxSegments ?? effective.readbackCacheMaxSegments,
+      readbackCacheMaxBytes: patch.readbackCacheMaxBytes ?? effective.readbackCacheMaxBytes,
+    };
+    // Re-affirming the topic's current override is a no-op: no retune,
+    // no audit. (Installing the live global bounds still counts: it
+    // pins the topic against later global moves.)
+    if (
+      previous !== undefined &&
+      merged.readbackCacheMaxSegments === previous.readbackCacheMaxSegments &&
+      merged.readbackCacheMaxBytes === previous.readbackCacheMaxBytes
+    ) {
+      return;
+    }
+    // The journal setter validates the merged bounds before moving
+    // anything, so an illegal value leaves every live bound untouched.
+    log.setTopicReadbackCacheLimits(topic, merged);
+    this.topicDurableLogReadbackCaches.set(topic, { ...merged });
+    for (const child of this.namespaceLogs.values()) {
+      // EB-579: a namespace child log with offload installed follows
+      // the revision; one without offload has nothing to retune.
+      if (child.currentReadbackCacheLimits() !== undefined) {
+        child.setTopicReadbackCacheLimits(topic, merged);
+      }
+    }
+    this.auditSubscription({
+      action: 'topic_durable_log_readback_cache_revised',
+      actor,
+      detail: {
+        topic,
+        readbackCacheMaxSegments: merged.readbackCacheMaxSegments,
+        oldReadbackCacheMaxSegments: effective.readbackCacheMaxSegments,
+        readbackCacheMaxBytes: merged.readbackCacheMaxBytes,
+        oldReadbackCacheMaxBytes: effective.readbackCacheMaxBytes,
+      },
+    });
+  }
+
+  /**
+   * Returns the live per-topic durable-log readback-cache bounds
+   * override for one concrete topic (EB-617): `undefined` means no
+   * override is installed and the topic follows the live bus-global
+   * bounds (`setDurableLogReadbackCache`). Mirrors the bounds
+   * `setTopicDurableLogReadbackCache` last installed for the topic.
+   * The returned object is a fresh copy, so mutating it cannot move a
+   * live override.
+   */
+  getTopicDurableLogReadbackCache(topic: string): ReadbackCacheLimits | undefined {
+    const override = this.topicDurableLogReadbackCaches.get(topic);
+    return override === undefined ? undefined : { ...override };
+  }
+
+  /**
+   * Lists every per-topic durable-log readback-cache bounds override
+   * currently installed (EB-617), in installation order — one row per
+   * concrete topic with an override. Topics without an override
+   * (following the live global bounds) are not listed. The returned
+   * rows and their bounds objects are fresh copies, so mutating them
+   * cannot move a live override.
+   */
+  listTopicDurableLogReadbackCaches(): Array<{
+    topic: string;
+    limits: ReadbackCacheLimits;
+  }> {
+    return [...this.topicDurableLogReadbackCaches.entries()].map(
+      ([topic, limits]) => ({
+        topic,
+        limits: { ...limits },
       }),
     );
   }
@@ -39010,6 +39245,15 @@ export class EventBus {
       // it inside this child log, exactly like the root log.
       for (const [topic, enabled] of this.topicDurableLogKeyCompactions) {
         child.setTopicKeyCompaction(topic, enabled);
+      }
+      // EB-617: a namespace registered after a per-topic readback-cache
+      // override opens its child log with the live bus mapping, like
+      // the EB-388 age overrides above — a child log without offload
+      // has nothing to retune (EB-579).
+      if (child.currentReadbackCacheLimits() !== undefined) {
+        for (const [topic, limits] of this.topicDurableLogReadbackCaches) {
+          child.setTopicReadbackCacheLimits(topic, limits);
+        }
       }
       // A restarted bus reopens the namespace's on-disk history: reseed
       // the bus-side sequence/stats cursors from it, like the root log's
