@@ -1029,7 +1029,21 @@ library.
   `durable_log_namespace_publish_dedup_max_entries_revised` with
   `{ namespace, publishDedupMaxEntries, oldPublishDedupMaxEntries }` (the
   first revision of a namespace reports the live global value as its
-  previous bound); an identical revision is a no-op with no audit. Retune the
+  previous bound); an identical revision is a no-op with no audit. Retune one
+  topic's publish-dedup journal bound live with
+  `setTopicDurableLogPublishDedupMaxEntries(topic, maxEntries, actor?)`
+  (EB-612): the shared root journal trims that topic's claims under its own
+  bound from the topic's next claim-triggered compact, `undefined` clears
+  the override back to the live global value, and an overridden topic no
+  longer follows later global moves (the override pins it) until cleared.
+  The change is recorded as
+  `topic_durable_log_publish_dedup_max_entries_revised` with
+  `{ topic, publishDedupMaxEntries, oldPublishDedupMaxEntries }` (the first
+  revision of a topic reports the live global value as its previous bound);
+  `getTopicDurableLogPublishDedupMaxEntries(topic)` /
+  `listTopicDurableLogPublishDedupMaxEntries()` observe the live overrides.
+  Revisions are live-only — a restart clears every per-topic override.
+  Retune the
   segment-rotation triggers live with
   `setDurableLogSegmentRotation(patch, actor?)` (EB-355): a partial
   revision — only the fields provided move (passing a field as

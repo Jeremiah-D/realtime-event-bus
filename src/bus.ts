@@ -19459,6 +19459,22 @@ export class EventBus {
    */
   private topicDurableLogMaxAgeMs = new Map<string, number>();
   /**
+   * Per-topic durable-log publish-dedup journal overrides (EB-612):
+   * maps a concrete topic name to its own `publishDedupMaxEntries`
+   * bound. A topic present here trims its claims in the shared root
+   * journal under its override and no longer follows later
+   * `setDurableLogPublishDedupMaxEntries` moves (the override pins it)
+   * until cleared; a topic absent from the map keeps following the
+   * live global value. Live-only — a restart clears every per-topic
+   * override (unlike the bus-wide bound, which restores its
+   * construction-time value), and there is no construction-time option
+   * for them. Tunable at runtime via
+   * `setTopicDurableLogPublishDedupMaxEntries`, fanned out to the root
+   * log and every namespace child log; a namespace registered later
+   * reads this live mapping when its child log opens.
+   */
+  private topicDurableLogPublishDedupMaxEntries = new Map<string, number>();
+  /**
    * Bus-level global publish rate limiter (EB-180, see
    * `EventBusOptions.globalPublishRateLimit`). `undefined` when
    * unconfigured — the publish path then pays a single `undefined`
@@ -26049,6 +26065,156 @@ export class EventBus {
       topic,
       maxAgeMs,
     }));
+  }
+
+  /**
+   * Retunes the durable log's publish-dedup journal bound for one
+   * concrete topic at runtime (EB-612).
+   * `setTopicDurableLogPublishDedupMaxEntries(topic, maxEntries, actor?)`
+   * installs the topic's own journal bound: the shared root
+   * `__publish_dedup.jsonl` journal trims that topic's claims under its
+   * override from the topic's next claim-triggered compact — the
+   * topic's own claim count passing twice its bound trips the compact,
+   * without waiting for the global total. Pass `undefined` to clear the
+   * topic's override and fall back to the live bus-global value, the
+   * same clear semantic as `setDurableLogPublishDedupMaxEntries`.
+   *
+   * Only the topic's bound moves — the dedup mechanism itself is
+   * untouched: claim identities and their suppression semantics are
+   * unchanged, and the claims already persisted are retained, never
+   * cleared or rewritten. The new bound governs from the next
+   * append-triggered compact of the topic: tightening it does not force
+   * an immediate journal rewrite (the next claim of the topic past
+   * twice the new bound compacts that topic down to its newest claims),
+   * while loosening it simply allows more capacity. Sibling topics keep
+   * following the live global bound, and the global bound itself is
+   * untouched — tightening one topic never shrinks another's window.
+   *
+   * An overridden topic no longer follows later
+   * `setDurableLogPublishDedupMaxEntries` moves — the override pins it —
+   * while uncovered topics keep following the live global value.
+   *
+   * The change applies to the root log and every namespace child log
+   * (the child logs hold the bound as configuration — their journals
+   * stay empty by design, since the publish path journals every claim,
+   * namespaced by concrete topic, to the root log alone), and is
+   * recorded in the subscription audit log as
+   * `topic_durable_log_publish_dedup_max_entries_revised` (with the
+   * topic and the previous and new bound in `detail`; `null` when a
+   * bound is unset, since JSON has no `undefined` — the first revision
+   * of a topic reports the live global value as its previous bound,
+   * since that is what the topic was following). A namespace registered
+   * after the revision opens its child log with the live bus mapping,
+   * like every other durable-log option.
+   * `getStats().durableLog` stays global — per-topic state is observed
+   * through `getTopicDurableLogPublishDedupMaxEntries` /
+   * `listTopicDurableLogPublishDedupMaxEntries`.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
+   * retune and throws `RangeError` — unlike the construction-time
+   * option, which is silently ignored without a dir, a revision
+   * explicitly refuses. A bad topic or a non-positive-integer bound also
+   * throws `RangeError` with the live overrides and the audit log
+   * untouched: validation reuses the construction-time rule
+   * (`assertValidDurableLogPublishDedupMaxEntries`). A revision identical
+   * to the topic's current override (including clearing a topic that holds
+   * no override) is a no-op with no audit — installing the live global
+   * value as an override still counts as a change, since it pins the
+   * topic against later global moves.
+   *
+   * The revision itself is live-only: a restart clears every per-topic
+   * override (there is no construction-time option for them), and
+   * already-compacted claims stay compacted.
+   *
+   * Orthogonal to EB-328 (that retunes the bus-global journal bound —
+   * this its per-topic override), to EB-609 (that retunes one
+   * namespace's journal bound — this one topic's, and unlike the
+   * namespace bound this one actually trims the shared root journal,
+   * since claims are named by concrete topic), to EB-66 (that is the
+   * journal mechanism itself — this the journal bound), to EB-388 (that
+   * retunes the per-topic age bound — this the dedup journal bound),
+   * and to `setIdempotency` (that retunes the in-memory dedup window —
+   * this the on-disk journal bound, and the two evolve independently
+   * after construction).
+   *
+   * Throws `RangeError` for a bad actor, for an empty topic, for a
+   * non-positive-integer `maxEntries`, or when the bus has no
+   * `durableLogDir`.
+   */
+  setTopicDurableLogPublishDedupMaxEntries(
+    topic: string,
+    maxEntries: number | undefined,
+    actor = 'system',
+  ): void {
+    assertValidActor(actor, 'setTopicDurableLogPublishDedupMaxEntries');
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'setTopicDurableLogPublishDedupMaxEntries requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (typeof topic !== 'string' || topic.length === 0) {
+      throw new RangeError('topic must be a non-empty string');
+    }
+    if (maxEntries !== undefined) assertValidDurableLogPublishDedupMaxEntries(maxEntries);
+    const previous = this.topicDurableLogPublishDedupMaxEntries.get(topic);
+    // Re-affirming the topic's current override is a no-op: no retune,
+    // no audit. (Installing the live global value still counts: it pins
+    // the topic against later global moves.)
+    if (maxEntries === previous) {
+      return;
+    }
+    const oldPublishDedupMaxEntries =
+      previous ?? this.durableLogPublishDedupMaxEntries;
+    if (maxEntries === undefined) {
+      this.topicDurableLogPublishDedupMaxEntries.delete(topic);
+    } else {
+      this.topicDurableLogPublishDedupMaxEntries.set(topic, maxEntries);
+    }
+    log.setTopicPublishDedupMaxEntries(topic, maxEntries);
+    for (const child of this.namespaceLogs.values()) {
+      child.setTopicPublishDedupMaxEntries(topic, maxEntries);
+    }
+    this.auditSubscription({
+      action: 'topic_durable_log_publish_dedup_max_entries_revised',
+      actor,
+      detail: {
+        topic,
+        publishDedupMaxEntries: maxEntries ?? null,
+        oldPublishDedupMaxEntries,
+      },
+    });
+  }
+
+  /**
+   * Returns the live per-topic durable-log publish-dedup journal
+   * override for one concrete topic (EB-612): `undefined` means no
+   * override is installed and the topic follows the live bus-global
+   * value (`setDurableLogPublishDedupMaxEntries`). Mirrors the value
+   * `setTopicDurableLogPublishDedupMaxEntries` last installed for the
+   * topic.
+   */
+  getTopicDurableLogPublishDedupMaxEntries(topic: string): number | undefined {
+    return this.topicDurableLogPublishDedupMaxEntries.get(topic);
+  }
+
+  /**
+   * Lists every per-topic durable-log publish-dedup journal override
+   * currently installed (EB-612), in installation order — one row per
+   * concrete topic with an override. Topics without an override
+   * (following the live global value) are not listed. The returned rows
+   * are fresh objects, so mutating them cannot move a live override.
+   */
+  listTopicDurableLogPublishDedupMaxEntries(): Array<{
+    topic: string;
+    publishDedupMaxEntries: number;
+  }> {
+    return [...this.topicDurableLogPublishDedupMaxEntries.entries()].map(
+      ([topic, publishDedupMaxEntries]) => ({
+        topic,
+        publishDedupMaxEntries,
+      }),
+    );
   }
 
   /**
@@ -38019,6 +38185,12 @@ export class EventBus {
       // every other durable-log option.
       for (const [topic, maxAgeMs] of this.topicDurableLogMaxAgeMs) {
         child.setTopicMaxAgeMs(topic, maxAgeMs);
+      }
+      // EB-612: a namespace registered after a per-topic publish-dedup
+      // override opens its child log with the live bus mapping, like
+      // the EB-388 age overrides above.
+      for (const [topic, maxEntries] of this.topicDurableLogPublishDedupMaxEntries) {
+        child.setTopicPublishDedupMaxEntries(topic, maxEntries);
       }
       // A restarted bus reopens the namespace's on-disk history: reseed
       // the bus-side sequence/stats cursors from it, like the root log's

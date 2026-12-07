@@ -1589,7 +1589,9 @@ function parseDedupLine(line: string): DedupEntry | null {
  * suppressing within-window retries — the payment/fintech retry pattern
  * survives process restarts. The journal compacts itself to the newest
  * `publishDedupMaxEntries` claims when it grows past twice that many
- * lines.
+ * lines — or, once a per-topic override is installed (EB-612), per topic:
+ * each topic keeps its newest claims under its own bound (the override,
+ * else the live global bound), triggered past twice that topic's bound.
  *
  * Segment archiving (`DurableLogOptions.segmentRotation`, opt-in): the
  * per-topic live file holds the current segment. When an append reaches
@@ -1766,7 +1768,9 @@ export function assertValidDurableLogMaxBytesPerTopic(value: number | undefined)
  * Validates `DurableLogOptions.publishDedupMaxEntries` the way `open()`
  * would (EB-328): a positive integer. Throws `RangeError` on an illegal
  * value — before anything is mutated. Shared by `open()`,
- * `DurableTopicLog.setPublishDedupMaxEntries`, and
+ * `DurableTopicLog.setPublishDedupMaxEntries`,
+ * `DurableTopicLog.setTopicPublishDedupMaxEntries` (EB-612, defined
+ * values only — `undefined` clears a per-topic override), and
  * `EventBus.setDurableLogPublishDedupMaxEntries`, so a value that could
  * not be set at construction cannot be revised in later either.
  */
@@ -1911,9 +1915,31 @@ export class DurableTopicLog {
    * `setPublishDedupMaxEntries` — the bus exposes it as
    * `setDurableLogPublishDedupMaxEntries` with a subscription-audit
    * trail. Every use site reads the live value, so a revised bound
-   * governs from the next append-triggered compact.
+   * governs from the next append-triggered compact. A topic with a
+   * per-topic override (EB-612, `topicPublishDedupMaxEntries`) compacts
+   * under its own bound instead — the global bound is then that topic's
+   * fallback, not its cap.
    */
   private publishDedupMaxEntries: number;
+  /**
+   * EB-612: per-topic publish-dedup journal bounds, exact topics only.
+   * A topic present here compacts under its own bound instead of the
+   * bus-global `publishDedupMaxEntries` — and no longer follows later
+   * global moves (the override pins it) until cleared. Absent topics
+   * keep following the live global value. Runtime-only: restart recovery
+   * does not restore it — the bus re-applies its live mapping on first
+   * access (namespace child logs included).
+   */
+  private readonly topicPublishDedupMaxEntries = new Map<string, number>();
+  /**
+   * EB-612: journal lines per concrete topic — the per-topic counting
+   * point the publish-dedup compact trigger reads. Incremented per
+   * appended / recovered line, rebuilt from the kept claims on compact
+   * (when the line count collapses to the unique-claim count) and on
+   * topic rename (when the topic name itself moves). A topic absent
+   * from the map holds no journal lines.
+   */
+  private readonly publishDedupEntriesByTopic = new Map<string, number>();
   /**
    * Opt-in segment rotation triggers, `undefined` when rotation is
    * disabled (the default — one live file per topic, as before).
@@ -2366,6 +2392,65 @@ export class DurableTopicLog {
   /** The current publish-dedup journal bound — the live value `setPublishDedupMaxEntries` moves. */
   currentPublishDedupMaxEntries(): number {
     return this.publishDedupMaxEntries;
+  }
+
+  /**
+   * Changes the per-topic publish-dedup journal bound for one exact
+   * topic at runtime (EB-612). Pass `undefined` to clear the topic's
+   * override and fall back to the live bus-global
+   * `publishDedupMaxEntries`, the same clear semantic as
+   * `setPublishDedupMaxEntries`. Returns the previous override
+   * (`undefined` when the topic followed the global bound). Throws
+   * `RangeError` for a non-positive-integer value, leaving the live
+   * override exactly as it was. The change takes effect on the next
+   * append-triggered compact of the topic — already-persisted claims
+   * are untouched, a tightened bound does not force an immediate
+   * journal rewrite, and a loosened bound simply allows more capacity.
+   * The bus wraps this as `setTopicDurableLogPublishDedupMaxEntries`
+   * and records the change in the subscription audit log
+   * (`topic_durable_log_publish_dedup_max_entries_revised`).
+   */
+  setTopicPublishDedupMaxEntries(
+    topic: string,
+    maxEntries: number | undefined,
+  ): number | undefined {
+    if (maxEntries !== undefined) assertValidDurableLogPublishDedupMaxEntries(maxEntries);
+    const previous = this.topicPublishDedupMaxEntries.get(topic);
+    if (maxEntries === undefined) this.topicPublishDedupMaxEntries.delete(topic);
+    else this.topicPublishDedupMaxEntries.set(topic, maxEntries);
+    return previous;
+  }
+
+  /** EB-612: the per-topic publish-dedup journal override for one exact topic, if any. */
+  topicPublishDedup(topic: string): number | undefined {
+    return this.topicPublishDedupMaxEntries.get(topic);
+  }
+
+  /**
+   * EB-612: the journal bound in force for one topic — its own override
+   * when one is installed, otherwise the live global bound. The compact
+   * trigger and the compact slice both read this, so an overridden topic
+   * ignores later global moves until cleared, exactly like the EB-388
+   * age override in `applyRetention`.
+   */
+  private effectivePublishDedupMaxEntries(topic: string): number {
+    return this.topicPublishDedupMaxEntries.get(topic) ?? this.publishDedupMaxEntries;
+  }
+
+  /**
+   * EB-612: rebuilds the per-topic journal-line counts from the given
+   * claims — the counts after a rewrite that folds the journal down to
+   * its unique claims (compact, rename), where the line count per topic
+   * is the kept-claim count per topic.
+   */
+  private rebuildPublishDedupCounts(entries: Iterable<PublishDedupEntry>): void {
+    this.publishDedupEntriesByTopic.clear();
+    for (const entry of entries) {
+      this.publishDedupEntriesByTopic.set(
+        entry.topic,
+        (this.publishDedupEntriesByTopic.get(entry.topic) ?? 0) + 1,
+      );
+    }
   }
 
   /**
@@ -5359,6 +5444,10 @@ export class DurableTopicLog {
         // Best effort, mirroring `compactDedup`.
       }
       this.publishDedupEntries = this.publishDedupSeen.size;
+      // EB-612: the rename folded the journal to its unique claims
+      // under the new topic name — rebuild the per-topic line counts
+      // from them, like a compact does.
+      this.rebuildPublishDedupCounts(this.publishDedupSeen.values());
     }
     return {
       filesRenamed,
@@ -5984,6 +6073,12 @@ export class DurableTopicLog {
         this.corruptLines += 1;
         continue;
       }
+      // EB-612: the recovered line counts toward its topic's per-topic
+      // total, so the compact trigger reads the true on-disk size.
+      this.publishDedupEntriesByTopic.set(
+        entry.topic,
+        (this.publishDedupEntriesByTopic.get(entry.topic) ?? 0) + 1,
+      );
       const key = publishDedupKey(entry.topic, entry.messageId);
       const prev = this.publishDedupSeen.get(key);
       // A re-claimed identity restarts its window: the fold keeps the
@@ -6007,6 +6102,13 @@ export class DurableTopicLog {
    * When the journal grows past twice `publishDedupMaxEntries` lines it is
    * compacted down to the newest `publishDedupMaxEntries` claims: an
    * idempotent-heavy producer must not grow the journal without bound.
+   * EB-612: once any per-topic override is installed the trigger and the
+   * slice both go per topic instead — the compact fires when the
+   * appended topic's own line count passes twice its effective bound
+   * (its override, else the live global bound), and each topic keeps
+   * its newest claims under its own bound. The global trigger stays in
+   * force only while no override is installed, so a loosened topic can
+   * never turn the global trigger into a per-append full rewrite.
    */
   appendPublishDedup(entry: PublishDedupEntry): boolean {
     let line: string;
@@ -6029,7 +6131,20 @@ export class DurableTopicLog {
       this.publishDedupSeen.set(key, entry);
     }
     this.publishDedupEntries += 1;
-    if (this.publishDedupEntries > this.publishDedupMaxEntries * 2) {
+    // EB-612: the per-topic counting point — the appended topic's own
+    // line total drives its compact trigger once overrides exist.
+    this.publishDedupEntriesByTopic.set(
+      entry.topic,
+      (this.publishDedupEntriesByTopic.get(entry.topic) ?? 0) + 1,
+    );
+    if (this.topicPublishDedupMaxEntries.size === 0) {
+      if (this.publishDedupEntries > this.publishDedupMaxEntries * 2) {
+        this.compactPublishDedup();
+      }
+    } else if (
+      (this.publishDedupEntriesByTopic.get(entry.topic) ?? 0) >
+      this.effectivePublishDedupMaxEntries(entry.topic) * 2
+    ) {
       this.compactPublishDedup();
     }
     return true;
@@ -6041,7 +6156,17 @@ export class DurableTopicLog {
     // order — the exact analog of the bus's insertion-ordered eviction,
     // which also evicts by claim order rather than by timestamp (a
     // timestamp sort would misorder same-tick claims).
-    const kept = [...this.publishDedupSeen.values()].slice(-this.publishDedupMaxEntries);
+    //
+    // EB-612: once any per-topic override is installed, keep per topic
+    // instead — the newest claims of each topic under that topic's
+    // effective bound (its override, else the live global bound), still
+    // in claim order. With no override installed the global slice below
+    // applies exactly as before, so a journal with no per-topic policy
+    // keeps the newest `publishDedupMaxEntries` claims across all topics.
+    const kept =
+      this.topicPublishDedupMaxEntries.size === 0
+        ? [...this.publishDedupSeen.values()].slice(-this.publishDedupMaxEntries)
+        : this.newestPublishDedupClaimsPerTopic();
     const text = kept.map((e) => this.sealLine(`${JSON.stringify(publishDedupLineOf(e))}\n`)).join('');
     try {
       this.backend.write(this.publishDedupKey, text);
@@ -6051,6 +6176,29 @@ export class DurableTopicLog {
     this.publishDedupSeen.clear();
     for (const e of kept) this.publishDedupSeen.set(publishDedupKey(e.topic, e.messageId), e);
     this.publishDedupEntries = kept.length;
+    // EB-612: the rewrite folded the journal to its unique claims, so
+    // the per-topic line counts collapse to the kept-claim counts.
+    this.rebuildPublishDedupCounts(kept);
+  }
+
+  /**
+   * EB-612: the per-topic compact slice — the newest claims of each
+   * topic under that topic's effective bound, in claim order. Walks the
+   * claims newest-first and keeps a claim while fewer than its topic's
+   * bound have already been kept for that topic, so the survivors are
+   * always the newest claims that fit; relative order is preserved.
+   */
+  private newestPublishDedupClaimsPerTopic(): PublishDedupEntry[] {
+    const kept: PublishDedupEntry[] = [];
+    const keptByTopic = new Map<string, number>();
+    for (const entry of [...this.publishDedupSeen.values()].reverse()) {
+      const keptForTopic = keptByTopic.get(entry.topic) ?? 0;
+      if (keptForTopic >= this.effectivePublishDedupMaxEntries(entry.topic)) continue;
+      keptByTopic.set(entry.topic, keptForTopic + 1);
+      kept.push(entry);
+    }
+    kept.reverse();
+    return kept;
   }
 
   /**
