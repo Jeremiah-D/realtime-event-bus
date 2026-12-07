@@ -1323,7 +1323,7 @@ export interface SegmentChainReport {
  * compatible). Anything else must be an object with at least one valid
  * trigger, else `RangeError`.
  */
-function resolveSegmentRotationOptions(
+export function resolveSegmentRotationOptions(
   options: SegmentRotationOptions | undefined,
 ): SegmentRotationOptions | undefined {
   if (options === undefined) return undefined;
@@ -2066,6 +2066,21 @@ export class DurableTopicLog {
    * child logs included).
    */
   private readonly topicMaxEntriesPerTopic = new Map<string, number>();
+  /**
+   * EB-615: per-topic segment-rotation overrides, exact topics only. A
+   * topic present here closes its live segment under its own triggers
+   * instead of the log-global `segmentRotation` — and a topic absent
+   * here keeps following the live global triggers. Unlike the EB-388 /
+   * EB-612 / EB-613 / EB-614 per-topic maps, an override here does NOT
+   * pin the topic against later global moves: a full
+   * `setDurableLogSegmentRotation` clears this map (the EB-591
+   * per-namespace precedent — the global move resets divergence),
+   * while a per-namespace override stored on this log still loses to
+   * a per-topic override (topic wins over namespace). Runtime-only:
+   * restart recovery does not restore it — the bus re-applies its live
+   * mapping on first access (namespace child logs included).
+   */
+  private readonly topicSegmentRotations = new Map<string, SegmentRotationOptions>();
   /** Clock source for the retention cutoff; defaults to `Date.now`. */
   private readonly now: () => number;
   /** Records evicted by time-based retention, across compactions. */
@@ -2341,6 +2356,87 @@ export class DurableTopicLog {
   /** EB-614: the per-topic entry-budget override for one exact topic, if any. */
   topicMaxEntries(topic: string): number | undefined {
     return this.topicMaxEntriesPerTopic.get(topic);
+  }
+
+  /**
+   * Changes the per-topic segment-rotation triggers for one exact topic
+   * at runtime (EB-615). Pass `undefined` to clear the topic's
+   * override and fall back to the live log-global `segmentRotation`,
+   * the same clear semantic as `setTopicMaxAgeMs`. Returns the previous
+   * override (`undefined` when the topic followed the global triggers).
+   * The triggers are stored as given — the caller (the bus) merges the
+   * partial patch over the triggers in force and validates the merged
+   * set first (`resolveSegmentRotationOptions`: at least one trigger, a
+   * positive-integer entry budget, a positive-finite age budget), so a
+   * stored override always holds at least one trigger. The change takes
+   * effect on the next append of the topic — already-persisted records
+   * are untouched, a tightened budget does not force an immediate
+   * rotation, and a loosened budget simply allows a larger segment. The
+   * bus wraps this as `setTopicDurableLogSegmentRotation` and records
+   * the change in the subscription audit log
+   * (`topic_durable_log_segment_rotation_revised`).
+   *
+   * Installing an override on a log with no global rotation seeds that
+   * topic's live-segment identity from the records already on disk —
+   * the same derivation `installSegmentRotation` performs for every
+   * topic (`segmentEntries` from the live entry count,
+   * `segmentStartSeq` / `segmentStartAt` from the live file's first
+   * well-formed record) — so the pre-existing live file becomes the new
+   * segment's first segment instead of counting from 0.
+   */
+  setTopicSegmentRotation(
+    topic: string,
+    triggers: SegmentRotationOptions | undefined,
+  ): SegmentRotationOptions | undefined {
+    const previous = this.topicSegmentRotations.get(topic);
+    if (triggers === undefined) {
+      this.topicSegmentRotations.delete(topic);
+    } else {
+      if (this.segmentRotation === undefined) {
+        // No global rotation: this topic's live-segment identity was
+        // never maintained — seed it from disk, like
+        // `installSegmentRotation` does for every topic, so a stored
+        // segment already past the new budget rotates on the next
+        // append instead of counting from 0.
+        this.segmentEntries.set(topic, this.entryCounts.get(topic) ?? 0);
+        const first = this.firstLiveRecord(topic);
+        if (first !== undefined) {
+          this.segmentStartSeq.set(topic, first.seq);
+          this.segmentStartAt.set(topic, first.at);
+        }
+      }
+      this.topicSegmentRotations.set(topic, { ...triggers });
+    }
+    return previous === undefined ? undefined : { ...previous };
+  }
+
+  /** EB-615: the per-topic segment-rotation override for one exact topic, if any. */
+  topicSegmentRotation(topic: string): SegmentRotationOptions | undefined {
+    const override = this.topicSegmentRotations.get(topic);
+    return override === undefined ? undefined : { ...override };
+  }
+
+  /**
+   * EB-615: the segment-rotation triggers in force for one topic — its
+   * own override when one is installed, otherwise the live global
+   * triggers (`undefined` when neither is configured, so the topic
+   * does not rotate). The append-time rotation check reads this, so an
+   * overridden topic rotates on its own schedule while an uncovered
+   * topic keeps following the live global triggers — and inside a
+   * namespace child log the topic override wins over the namespace's
+   * own triggers (the child's `segmentRotation` is the namespace
+   * override), exactly like the EB-388 age override in
+   * `applyRetention`.
+   */
+  currentTopicSegmentRotation(topic: string): SegmentRotationOptions | undefined {
+    const override = this.topicSegmentRotations.get(topic);
+    if (override !== undefined) return { ...override };
+    return this.currentSegmentRotation();
+  }
+
+  /** EB-615: drops every per-topic segment-rotation override (a full global revision clears them). */
+  clearTopicSegmentRotations(): void {
+    this.topicSegmentRotations.clear();
   }
 
   /**
@@ -3917,8 +4013,10 @@ export class DurableTopicLog {
     // Segment rotation (opt-in) runs before the compaction trigger: the
     // triggering record belongs to the closed segment, so a rotation
     // resets the live counts and the trigger below must read them fresh
-    // — never the stale pre-rotation count.
-    if (this.segmentRotation !== undefined) {
+    // — never the stale pre-rotation count. EB-615: a log with a
+    // per-topic override but no global rotation still rotates the
+    // covered topics.
+    if (this.segmentRotation !== undefined || this.topicSegmentRotations.size > 0) {
       this.noteSegmentAppend(record);
       // EB-119: with rotation the byte budget archives the oldest live
       // data instead of evicting it — the rotated segment stays
@@ -4018,7 +4116,11 @@ export class DurableTopicLog {
    * block publishing.
    */
   private noteSegmentAppend(record: DurableLogRecord): void {
-    const rotation = this.segmentRotation as SegmentRotationOptions;
+    // EB-615: the triggers in force for this topic — its own override
+    // when one is installed, otherwise the live global triggers. A
+    // topic with neither configured does not rotate.
+    const rotation = this.currentTopicSegmentRotation(record.topic);
+    if (rotation === undefined) return;
     const topic = record.topic;
     if (!this.segmentStartSeq.has(topic)) {
       this.segmentStartSeq.set(topic, record.seq);

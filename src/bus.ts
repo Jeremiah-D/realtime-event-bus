@@ -173,7 +173,7 @@ import {
   type RemediationActionResult,
   type RemediationReport,
 } from './remediate.ts';
-import { DurableTopicLog, NAMESPACE_LOG_KEY_PREFIX, assertValidDurableLogMaxEntriesPerTopic, assertValidDurableLogPublishDedupMaxEntries, assertValidRetainLocalSegments, type DurableLogRecord, type ForkTopicOptions, type ForkTopicResult, type MergeTopicsResult, type ReadbackCacheLimits, type SegmentChainReport, type SegmentChecksumFailure, type SegmentOffloadOptions, type SegmentRotationOptions, type SplitTopicPredicate, type SplitTopicsResult } from './durablelog.ts';
+import { DurableTopicLog, NAMESPACE_LOG_KEY_PREFIX, assertValidDurableLogMaxEntriesPerTopic, assertValidDurableLogPublishDedupMaxEntries, assertValidRetainLocalSegments, resolveSegmentRotationOptions, type DurableLogRecord, type ForkTopicOptions, type ForkTopicResult, type MergeTopicsResult, type ReadbackCacheLimits, type SegmentChainReport, type SegmentChecksumFailure, type SegmentOffloadOptions, type SegmentRotationOptions, type SplitTopicPredicate, type SplitTopicsResult } from './durablelog.ts';
 import { exportTopicData as exportTopicDataFromLog, importTopicData as importTopicDataIntoLog, type ImportTopicDataResult } from './topic-data-export.ts';
 import {
   OutboxRelay,
@@ -19507,6 +19507,32 @@ export class EventBus {
    */
   private topicDurableLogMaxEntriesPerTopic = new Map<string, number>();
   /**
+   * Per-topic durable-log segment-rotation overrides (EB-615): maps a
+   * concrete topic name to its own rotation triggers
+   * (`maxEntriesPerSegment` / `maxSegmentAgeMs`). A topic present here
+   * closes its live segment under its override and no longer follows
+   * later `setDurableLogSegmentRotation` moves — until a global move
+   * clears it (see below); a topic absent from the map keeps following
+   * the live global triggers. Live-only — a restart clears every
+   * per-topic override (unlike the bus-wide triggers, which restore
+   * their construction-time value), and there is no construction-time
+   * option for them. Tunable at runtime via
+   * `setTopicDurableLogSegmentRotation`, fanned out to the root log and
+   * every namespace child log; a namespace registered later reads this
+   * live mapping when its child log opens. Inside a namespace child log
+   * the topic override wins over the namespace's own triggers
+   * (EB-591): topic beats namespace.
+   *
+   * DIVERGENCE from EB-612/613/614 (pinned in the EB-615 tests): a
+   * per-topic entry/age/dedup/retain override pins the topic against
+   * later global moves, but a per-topic rotation override does NOT — a
+   * full `setDurableLogSegmentRotation` clears this map, following the
+   * EB-591 per-namespace precedent ("the global move resets
+   * divergence"). A rotation override must therefore be revised again
+   * topic by topic after a global move.
+   */
+  private topicDurableLogSegmentRotations = new Map<string, SegmentRotationOptions>();
+  /**
    * Bus-level global publish rate limiter (EB-180, see
    * `EventBusOptions.globalPublishRateLimit`). `undefined` when
    * unconfigured — the publish path then pays a single `undefined`
@@ -26242,6 +26268,219 @@ export class EventBus {
   }
 
   /**
+   * Retunes the durable log's segment-rotation triggers for one concrete
+   * topic at runtime (EB-615).
+   * `setTopicDurableLogSegmentRotation(topic, patch, actor?)` installs
+   * the topic's own rotation triggers: the topic's live segment closes
+   * and archives under its override, without moving any sibling topic
+   * or the live global triggers. Pass `undefined` as `patch` to clear
+   * the topic's override and fall back to the live bus-global triggers,
+   * the same clear semantic as `setTopicDurableLogMaxAgeMs` (EB-388).
+   *
+   * A partial revision: only the fields `patch` provides move, the rest
+   * keep their live values — merged over the triggers in force for the
+   * topic (its override, else the live global triggers). Passing a field
+   * as `undefined` clears that trigger — the merged triggers must still
+   * hold at least one, else `RangeError`. Only the triggers move — the
+   * segment-archiving and offload configuration is untouched, and the
+   * in-flight live segment keeps its original start time and counted
+   * entries (no recount, no immediate rotation). The new triggers govern
+   * from the next append of the topic: tightening `maxEntriesPerSegment`
+   * below the current segment's entry count rotates on that next append,
+   * and `maxSegmentAgeMs` is judged on record timestamps (the bus
+   * clock). A hot topic can therefore cut small segments (fast sealing,
+   * fast archiving, small replay units) while a cold topic keeps large
+   * ones on the same bus.
+   *
+   * On a bus with no rotation configured, a per-topic revision enables
+   * rotation — installing the topic's triggers as the new bus-global
+   * triggers (the EB-566 enable, seeding each topic's live-segment
+   * identity from the records already on disk) and storing the topic's
+   * override on top of them. Uncovered topics then follow those newly
+   * installed global triggers until a global revision or their own
+   * override moves them.
+   *
+   * The change applies to the root log and every namespace child log,
+   * and is recorded in the subscription audit log as
+   * `topic_durable_log_segment_rotation_revised` (with the topic and the
+   * previous and new triggers in `detail`; `null` when a trigger is
+   * unset — the first revision of a topic reports the live global
+   * triggers as its previous triggers, since that is what the topic was
+   * following; clearing reports the live global triggers as the new
+   * triggers, since that is what the topic falls back to). A namespace
+   * registered after the revision opens its child log with the live bus
+   * mapping, like every other durable-log option. Inside a namespace
+   * child log the topic override wins over the namespace's own triggers
+   * (EB-591): topic beats namespace. `getStats().durableLog` stays
+   * global — per-topic state is observed through
+   * `getTopicDurableLogSegmentRotation` /
+   * `listTopicDurableLogSegmentRotations`.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
+   * retune and throws `RangeError` — unlike the construction-time
+   * option, which is silently ignored without a dir, a revision
+   * explicitly refuses. A bad topic or an illegal value throws
+   * `RangeError` with the live overrides and the audit log untouched:
+   * validation reuses the construction-time rule
+   * (`resolveSegmentRotationOptions`: at least one trigger, a
+   * positive-integer entry budget, a positive-finite age budget).
+   * A revision identical to the topic's current override — or a patch
+   * with neither field, or clearing a topic that holds no override —
+   * is a no-op with no audit; installing the live global triggers as
+   * an override still counts as a change, since it records the topic's
+   * explicit triggers (visible to get/list and to later partial
+   * patches) — though unlike EB-612/613/614 a later global move clears
+   * it (see the `topicDurableLogSegmentRotations` map comment).
+   *
+   * The revision itself is live-only: a restart clears every per-topic
+   * override (there is no construction-time option for them), and
+   * already-archived history stays archived.
+   *
+   * Orthogonal to EB-355/566 (those retune the triggers on the root
+   * log and every namespace child log at once — this one topic's
+   * triggers alone; the same triggers at a different granularity), to
+   * EB-591 (that retunes one namespace's triggers — this one topic's;
+   * a topic override wins over a namespace override inside that
+   * namespace's child log), to EB-322/323 (those retune the per-topic
+   * entry/byte retention bounds — this the segment-rotation triggers),
+   * and to EB-388 (that retunes the per-topic age retention bound —
+   * this the segment age that closes a segment).
+   *
+   * Throws `RangeError` for a bad actor, for an empty topic, for a
+   * non-object patch, for an illegal trigger, or when the bus has no
+   * `durableLogDir`.
+   */
+  setTopicDurableLogSegmentRotation(
+    topic: string,
+    patch: SegmentRotationOptions | undefined,
+    actor = 'system',
+  ): void {
+    assertValidActor(actor, 'setTopicDurableLogSegmentRotation');
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'setTopicDurableLogSegmentRotation requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (typeof topic !== 'string' || topic.length === 0) {
+      throw new RangeError('topic must be a non-empty string');
+    }
+    const triggers = (t: SegmentRotationOptions | undefined) => ({
+      maxEntriesPerSegment: t?.maxEntriesPerSegment ?? null,
+      maxSegmentAgeMs: t?.maxSegmentAgeMs ?? null,
+    });
+    const previous = this.topicDurableLogSegmentRotations.get(topic);
+    // Clearing: the topic falls back to the live global triggers.
+    if (patch === undefined) {
+      if (previous === undefined) {
+        return;
+      }
+      this.topicDurableLogSegmentRotations.delete(topic);
+      log.setTopicSegmentRotation(topic, undefined);
+      for (const child of this.namespaceLogs.values()) {
+        child.setTopicSegmentRotation(topic, undefined);
+      }
+      this.auditSubscription({
+        action: 'topic_durable_log_segment_rotation_revised',
+        actor,
+        detail: {
+          topic,
+          from: triggers(previous),
+          to: triggers(this.durableLogSegmentRotation),
+        },
+      });
+      return;
+    }
+    if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new RangeError('setTopicDurableLogSegmentRotation: patch must be an object');
+    }
+    // Nothing to revise: no-op, no audit. An explicitly `undefined`
+    // field is a clear, not an absence (hence the `in` checks).
+    if (!('maxEntriesPerSegment' in patch) && !('maxSegmentAgeMs' in patch)) {
+      return;
+    }
+    // The triggers in force for the topic before this revision — its
+    // override, else the live global triggers (`undefined` when the bus
+    // has no rotation at all yet). Merging over them reuses the
+    // construction-time gate, so an illegal value leaves the live
+    // overrides and the audit log untouched.
+    const effective = previous ?? this.durableLogSegmentRotation;
+    const merged = resolveSegmentRotationOptions({
+      ...effective,
+      ...patch,
+    }) as SegmentRotationOptions;
+    // Re-affirming the topic's current override is a no-op: no retune,
+    // no audit. (Installing the live global triggers still counts: it
+    // records the topic's explicit triggers — though unlike EB-612/613/
+    // 614 a later global move clears it; see the map comment.)
+    if (
+      previous !== undefined &&
+      merged.maxEntriesPerSegment === previous.maxEntriesPerSegment &&
+      merged.maxSegmentAgeMs === previous.maxSegmentAgeMs
+    ) {
+      return;
+    }
+    // A bus without rotation enables it with the topic's triggers (the
+    // EB-566 enable): the triggers become the new bus-global triggers
+    // and seed every topic's live-segment identity from disk, so the
+    // override lands on a log that already rotates.
+    if (this.durableLogSegmentRotation === undefined) {
+      const installed = log.installSegmentRotation(merged);
+      if (installed === undefined) {
+        return;
+      }
+      for (const child of this.namespaceLogs.values()) {
+        child.installSegmentRotation(merged);
+      }
+      this.durableLogSegmentRotation = installed;
+    }
+    this.topicDurableLogSegmentRotations.set(topic, { ...merged });
+    log.setTopicSegmentRotation(topic, merged);
+    for (const child of this.namespaceLogs.values()) {
+      child.setTopicSegmentRotation(topic, merged);
+    }
+    this.auditSubscription({
+      action: 'topic_durable_log_segment_rotation_revised',
+      actor,
+      detail: { topic, from: triggers(effective), to: triggers(merged) },
+    });
+  }
+
+  /**
+   * Returns the live per-topic durable-log segment-rotation override for
+   * one concrete topic (EB-615): `undefined` means no override is
+   * installed and the topic follows the live bus-global triggers
+   * (`setDurableLogSegmentRotation`). Mirrors the triggers
+   * `setTopicDurableLogSegmentRotation` last installed for the topic.
+   * The returned object is a fresh copy, so mutating it cannot move a
+   * live override.
+   */
+  getTopicDurableLogSegmentRotation(topic: string): SegmentRotationOptions | undefined {
+    const override = this.topicDurableLogSegmentRotations.get(topic);
+    return override === undefined ? undefined : { ...override };
+  }
+
+  /**
+   * Lists every per-topic durable-log segment-rotation override
+   * currently installed (EB-615), in installation order — one row per
+   * concrete topic with an override. Topics without an override
+   * (following the live global triggers) are not listed. The returned
+   * rows and their trigger objects are fresh copies, so mutating them
+   * cannot move a live override.
+   */
+  listTopicDurableLogSegmentRotations(): Array<{
+    topic: string;
+    triggers: SegmentRotationOptions;
+  }> {
+    return [...this.topicDurableLogSegmentRotations.entries()].map(
+      ([topic, triggers]) => ({
+        topic,
+        triggers: { ...triggers },
+      }),
+    );
+  }
+
+  /**
    * Retunes the durable log's publish-dedup journal bound for one
    * concrete topic at runtime (EB-612).
    * `setTopicDurableLogPublishDedupMaxEntries(topic, maxEntries, actor?)`
@@ -26648,7 +26887,12 @@ export class EventBus {
    * per-namespace rotation overrides stored by
    * `reviseNamespaceDurableLogSegmentRotation` (EB-591): the global
    * move resets per-namespace divergence, which must then be revised
-   * again namespace by namespace.
+   * again namespace by namespace — and it also clears any per-topic
+   * rotation overrides stored by `setTopicDurableLogSegmentRotation`
+   * (EB-615): the global move resets per-topic divergence too, which
+   * must then be revised again topic by topic. (This is the EB-591
+   * precedent, not the EB-612/613/614 pinning rule — see the
+   * `topicDurableLogSegmentRotations` map comment.)
    *
    * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
    * retune and throws `RangeError` — unlike the construction-time
@@ -26672,6 +26916,20 @@ export class EventBus {
    * enabling carries no closed-bus gate: a closed bus installs the
    * triggers and audits exactly as an open one does.
    */
+  /**
+   * EB-615: drops every stored per-topic segment-rotation override —
+   * the bus map and the root log's and every namespace child log's
+   * journal maps — so a global move resets per-topic divergence along
+   * the per-namespace one (EB-591).
+   */
+  private clearTopicSegmentRotationOverrides(): void {
+    this.topicDurableLogSegmentRotations.clear();
+    this.durableLog?.clearTopicSegmentRotations();
+    for (const child of this.namespaceLogs.values()) {
+      child.clearTopicSegmentRotations();
+    }
+  }
+
   setDurableLogSegmentRotation(patch: SegmentRotationOptions, actor = 'system'): void {
     assertValidActor(actor, 'setDurableLogSegmentRotation');
     const log = this.durableLog;
@@ -26708,6 +26966,11 @@ export class EventBus {
       // configured, so this is a no-op on a first enable — kept for
       // uniformity with the revision branch below).
       this.namespaceDurableLogSegmentRotation.clear();
+      // EB-615: a global move resets per-topic divergence too (the
+      // map can only be non-empty when rotation is already
+      // configured — a per-topic revision installs it — so this is a
+      // no-op on a first enable, kept for uniformity).
+      this.clearTopicSegmentRotationOverrides();
       this.auditSubscription({
         action: 'durable_log_segment_rotation_revised',
         actor,
@@ -26740,6 +27003,10 @@ export class EventBus {
     // stored override is dropped, so a namespace deleted and
     // re-registered afterwards re-opens with the new bus triggers.
     this.namespaceDurableLogSegmentRotation.clear();
+    // EB-615: the global move resets per-topic divergence too — every
+    // stored topic override is dropped, so a topic reverts to the new
+    // bus triggers until it is revised again topic by topic.
+    this.clearTopicSegmentRotationOverrides();
     this.auditSubscription({
       action: 'durable_log_segment_rotation_revised',
       actor,
@@ -38554,6 +38821,15 @@ export class EventBus {
       // the EB-388 age overrides above.
       for (const [topic, maxEntries] of this.topicDurableLogMaxEntriesPerTopic) {
         child.setTopicMaxEntriesPerTopic(topic, maxEntries);
+      }
+      // EB-615: a namespace registered after a per-topic
+      // segment-rotation override opens its child log with the live bus
+      // mapping, like the EB-388 age overrides above. The child log
+      // already opens with the bus triggers (or the namespace's own
+      // stored triggers, EB-591) — the topic override wins over both
+      // inside this child log, exactly like the root log.
+      for (const [topic, triggers] of this.topicDurableLogSegmentRotations) {
+        child.setTopicSegmentRotation(topic, triggers);
       }
       // A restarted bus reopens the namespace's on-disk history: reseed
       // the bus-side sequence/stats cursors from it, like the root log's

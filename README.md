@@ -1089,7 +1089,28 @@ library.
   re-registered re-opens with its stored triggers, while a full
   `setDurableLogSegmentRotation` clears every stored override. A child
   log without rotation configured refuses — enable rotation first with
-  `setDurableLogSegmentRotation` (EB-566).
+  `setDurableLogSegmentRotation` (EB-566). Retune one topic's triggers
+  alone with `setTopicDurableLogSegmentRotation(topic, patch, actor?)`
+  (EB-615): a partial revision merged over the triggers in force for the
+  topic (its override, else the live global triggers) — passing a field
+  as `undefined` clears that trigger, as long as at least one remains —
+  so a hot topic can cut small segments while a cold topic keeps large
+  ones on the same bus; pass `undefined` as the patch to clear the
+  override and fall back to the live global triggers. Inside a namespace
+  child log the topic override wins over the namespace's own triggers
+  (EB-591). On a bus with no rotation configured the revision enables
+  rotation with the topic's triggers as the new bus-global triggers
+  (EB-566). The revision fans out to the root log and every namespace
+  child log (a namespace registered later opens with the live mapping),
+  is audited as `topic_durable_log_segment_rotation_revised`
+  (`{ topic, from, to }`, `null` when a trigger is unset), and is
+  live-only — a restart clears every per-topic override. Unlike the
+  EB-612/613/614 per-topic overrides, a rotation override does NOT pin
+  the topic against later global moves: a full
+  `setDurableLogSegmentRotation` clears every stored topic override
+  (the EB-591 precedent). Observe the live overrides with
+  `getTopicDurableLogSegmentRotation(topic)` /
+  `listTopicDurableLogSegmentRotations()`.
   Corrupt log lines are skipped and counted
   (`getStats().durableLog.corruptLines`), never fatal; payloads
   `JSON.stringify` cannot represent are delivered live but skipped by the
