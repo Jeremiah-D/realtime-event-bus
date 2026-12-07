@@ -2081,6 +2081,20 @@ export class DurableTopicLog {
    * mapping on first access (namespace child logs included).
    */
   private readonly topicSegmentRotations = new Map<string, SegmentRotationOptions>();
+  /**
+   * EB-616: per-topic key-compaction switches, exact topics only. A
+   * topic present here compacts under its own switch instead of the
+   * log-global `keyCompaction` — and no longer follows later global
+   * moves (the override pins it, along EB-612/613/614) until cleared.
+   * Absent topics keep following the live global flag. Unlike the
+   * EB-615 rotation map, an override here DOES pin the topic against
+   * later global moves: a full `setKeyCompaction` only flips the
+   * log-global flag, and the per-topic read (`currentTopicKeyCompaction`)
+   * keeps preferring the override. Runtime-only: restart recovery does
+   * not restore it — the bus re-applies its live mapping on first
+   * access (namespace child logs included).
+   */
+  private readonly topicKeyCompactions = new Map<string, boolean>();
   /** Clock source for the retention cutoff; defaults to `Date.now`. */
   private readonly now: () => number;
   /** Records evicted by time-based retention, across compactions. */
@@ -2440,6 +2454,59 @@ export class DurableTopicLog {
   }
 
   /**
+   * Changes the per-topic key-compaction switch for one exact topic at
+   * runtime (EB-616). Pass `undefined` to clear the topic's override
+   * and fall back to the live log-global `keyCompaction`, the same clear
+   * semantic as `setTopicMaxAgeMs`. Returns the previous override
+   * (`undefined` when the topic followed the global flag). The change
+   * takes effect at once: the read view switches to latest-per-key (or
+   * back to full history) immediately, and when the topic's effective
+   * flag ends up on, its key index and superseded counts are rebuilt
+   * from the records already on disk — the same rebuild
+   * `setKeyCompaction` performs on a global enable — so the next append
+   * counts the dead weight that predates the flip and the amortized
+   * compact trigger stays honest. Already-sealed segments are never
+   * rewritten; the next compact of the topic drops the superseded
+   * records under the topic's own flag. The bus wraps this as
+   * `setTopicDurableLogKeyCompaction` and records the change in the
+   * subscription audit log
+   * (`topic_durable_log_key_compaction_revised`).
+   */
+  setTopicKeyCompaction(
+    topic: string,
+    enabled: boolean | undefined,
+  ): boolean | undefined {
+    const previous = this.topicKeyCompactions.get(topic);
+    if (enabled === undefined) this.topicKeyCompactions.delete(topic);
+    else this.topicKeyCompactions.set(topic, enabled);
+    if (this.currentTopicKeyCompaction(topic)) {
+      this.rebuildKeyIndex(topic, this.readLiveRecords(topic));
+    }
+    return previous;
+  }
+
+  /** EB-616: the per-topic key-compaction override for one exact topic, if any. */
+  topicKeyCompaction(topic: string): boolean | undefined {
+    return this.topicKeyCompactions.get(topic);
+  }
+
+  /**
+   * EB-616: the key-compaction flag in force for one topic — its own
+   * override when one is installed, otherwise the live global flag.
+   * Every keyed-compaction read (the append-time index maintenance and
+   * amortized trigger, `compact` / `keptAfterCompact` / `applyKeyTtl` /
+   * `applyBytesBound`, the read views) goes through this, so an
+   * overridden topic compacts on its own switch while an uncovered topic
+   * keeps following the live global flag — and inside a namespace child
+   * log the topic override wins over the namespace's own flag (the
+   * child's `keyCompaction` is the namespace override), exactly like
+   * the EB-388 age override in `applyRetention`.
+   */
+  currentTopicKeyCompaction(topic: string): boolean {
+    return this.topicKeyCompactions.get(topic) ?? this.keyCompaction;
+  }
+
+  /**
    * EB-614: the entry budget in force for one topic — its own override
    * when one is installed, otherwise the live global bound. The compact
    * trigger and the compact slice both read this, so an overridden topic
@@ -2495,7 +2562,11 @@ export class DurableTopicLog {
     this.keyCompaction = enabled;
     if (enabled) {
       for (const topic of this.topicsSeen) {
-        this.rebuildKeyIndex(topic, this.readLiveRecords(topic));
+        // EB-616: only topics whose effective flag is on — a topic
+        // overridden off keeps its frozen index, like a global disable.
+        if (this.currentTopicKeyCompaction(topic)) {
+          this.rebuildKeyIndex(topic, this.readLiveRecords(topic));
+        }
       }
     }
     return previous;
@@ -3551,7 +3622,7 @@ export class DurableTopicLog {
       }
       this.lastSeqs.set(topic, last);
       this.messageCounts.set(topic, messages);
-      if (this.keyCompaction) this.rebuildKeyIndex(topic, records);
+      if (this.currentTopicKeyCompaction(topic)) this.rebuildKeyIndex(topic, records);
       if (this.segmentRotation !== undefined && records.length > 0) {
         // The live file is the current segment: its first record opens
         // the segment's identity (start seq/time), its length is the
@@ -3986,7 +4057,7 @@ export class DurableTopicLog {
     }
     this.noteKeySeq(record.key, record.keySeq);
     this.notePartitionSeq(record.topic, record.partition, record.seq);
-    if (this.keyCompaction && record.key !== undefined && record.seq >= 1) {
+    if (this.currentTopicKeyCompaction(record.topic) && record.key !== undefined && record.seq >= 1) {
       let keys = this.keyIndex.get(record.topic);
       if (keys == null) {
         keys = new Map();
@@ -4041,7 +4112,7 @@ export class DurableTopicLog {
     if (
       liveCount > bound * 2 ||
       (this.maxBytesPerTopic !== undefined && liveBytes > this.maxBytesPerTopic * 2) ||
-      (this.keyCompaction && superseded >= bound)
+      (this.currentTopicKeyCompaction(record.topic) && superseded >= bound)
     ) {
       this.compact(record.topic);
     }
@@ -4172,7 +4243,7 @@ export class DurableTopicLog {
     this.segmentEntries.set(topic, 0);
     this.segmentStartSeq.delete(topic);
     this.segmentStartAt.delete(topic);
-    if (this.keyCompaction) {
+    if (this.currentTopicKeyCompaction(topic)) {
       this.keyIndex.delete(topic);
       this.supersededCounts.delete(topic);
     }
@@ -4807,7 +4878,7 @@ export class DurableTopicLog {
     this.messageCounts.set(topic, kept.filter((rec) => rec.seq >= 1).length);
     // EB-119: byte accounting restarts from the rewritten file's actual bytes.
     this.topicBytes.set(topic, Buffer.byteLength(text));
-    if (this.keyCompaction) this.rebuildKeyIndex(topic, kept);
+    if (this.currentTopicKeyCompaction(topic)) this.rebuildKeyIndex(topic, kept);
     // EB-205: the file was rewritten — rebuild the seq→offset index.
     this.parseFileRecordsWithIndex(topic, text);
   }
@@ -4832,10 +4903,16 @@ export class DurableTopicLog {
     // bound — under keyed compaction the same bound sizes the
     // latest-per-key set.
     const bound = this.effectiveMaxEntriesPerTopic(topic);
+    // EB-616: the compact slice reads the flag in force for this topic —
+    // its own override when one is installed, otherwise the live global
+    // flag — and the byte-bound exemption follows the same flag, so a
+    // compacting topic's latest-per-key values are never evicted by size.
+    const keyCompaction = this.currentTopicKeyCompaction(topic);
     return this.applyBytesBound(
-      this.keyCompaction
+      keyCompaction
         ? compactKeyed(retained, bound)
         : retained.slice(-bound),
+      keyCompaction,
     );
   }
 
@@ -4902,7 +4979,7 @@ export class DurableTopicLog {
    * No-op when keyed compaction is off or the topic has no TTL.
    */
   private applyKeyTtl(topic: string, records: DurableLogRecord[]): DurableLogRecord[] {
-    if (!this.keyCompaction) return records;
+    if (!this.currentTopicKeyCompaction(topic)) return records;
     const ttlMs = this.keyTtls.get(topic);
     if (ttlMs === undefined) return records;
     const cutoff = this.now() - ttlMs;
@@ -4989,7 +5066,7 @@ export class DurableTopicLog {
    *
    * No-op when no byte bound is configured.
    */
-  private applyBytesBound(records: DurableLogRecord[]): DurableLogRecord[] {
+  private applyBytesBound(records: DurableLogRecord[], keyCompaction: boolean): DurableLogRecord[] {
     const budget = this.maxBytesPerTopic;
     if (budget === undefined) return records;
     const costs = new Array<number>(records.length);
@@ -5000,7 +5077,7 @@ export class DurableTopicLog {
     let bytes = 0;
     for (let i = records.length - 1; i >= 0; i--) {
       const rec = records[i];
-      const exempt = rec.seq === 0 || (this.keyCompaction && rec.key !== undefined);
+      const exempt = rec.seq === 0 || (keyCompaction && rec.key !== undefined);
       if (exempt || bytes + costs[i] <= budget) {
         keep[i] = true;
         bytes += costs[i];
@@ -5084,7 +5161,7 @@ export class DurableTopicLog {
       // seq ranges are disjoint — but defensively).
       records = [...archived, ...live].sort((a, b) => a.seq - b.seq);
     }
-    if (!this.keyCompaction) return records;
+    if (!this.currentTopicKeyCompaction(topic)) return records;
     const latestByKey = new Map<string, DurableLogRecord>();
     for (const rec of records) {
       // Records arrive in file (ascending seq) order, so the last write
@@ -5244,7 +5321,7 @@ export class DurableTopicLog {
       );
       records = [...archived, ...live].sort((a, b) => a.at - b.at || a.seq - b.seq);
     }
-    if (!this.keyCompaction) return records;
+    if (!this.currentTopicKeyCompaction(topic)) return records;
     const latestByKey = new Map<string, DurableLogRecord>();
     // Dedup in seq order: the last write per key wins, regardless of the
     // time-ordered return order above.

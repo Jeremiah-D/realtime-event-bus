@@ -19533,6 +19533,28 @@ export class EventBus {
    */
   private topicDurableLogSegmentRotations = new Map<string, SegmentRotationOptions>();
   /**
+   * Per-topic durable-log key-compaction overrides (EB-616): maps a
+   * concrete topic name to its own key-compaction switch (`true` keeps
+   * only the latest record per key, `false` keeps full history). A topic
+   * present here compacts under its override and no longer follows later
+   * `setDurableLogKeyCompaction` moves (the override pins it, along
+   * EB-612/613/614) until cleared; a topic absent from the map keeps
+   * following the live global flag. Live-only — a restart clears every
+   * per-topic override (unlike the bus-wide flag, which restores its
+   * construction-time value), and there is no construction-time option
+   * for them. Tunable at runtime via
+   * `setTopicDurableLogKeyCompaction`, fanned out to the root log and
+   * every namespace child log; a namespace registered later reads this
+   * live mapping when its child log opens.
+   *
+   * DIVERGENCE from EB-615 (pinned in the EB-616 tests): a per-topic
+   * rotation override does NOT pin — a full
+   * `setDurableLogSegmentRotation` clears every per-topic rotation
+   * override (the EB-591 per-namespace precedent) — but a per-topic
+   * key-compaction override DOES pin, like the EB-612/613/614 maps.
+   */
+  private topicDurableLogKeyCompactions = new Map<string, boolean>();
+  /**
    * Bus-level global publish rate limiter (EB-180, see
    * `EventBusOptions.globalPublishRateLimit`). `undefined` when
    * unconfigured — the publish path then pays a single `undefined`
@@ -26481,6 +26503,152 @@ export class EventBus {
   }
 
   /**
+   * Retunes the durable log's keyed-compaction switch for one concrete
+   * topic at runtime (EB-616).
+   * `setTopicDurableLogKeyCompaction(topic, enabled, actor?)` installs
+   * the topic's own key-compaction switch: the topic's log keeps only
+   * the latest record per key (Kafka-style) when on, or its full history
+   * when off, without moving any sibling topic or the live global
+   * switch. Pass `undefined` to clear the topic's override and fall back
+   * to the live bus-global flag, the same clear semantic as
+   * `setTopicDurableLogMaxAgeMs` (EB-388).
+   *
+   * Only the topic's switch moves — the compaction mechanism itself is
+   * untouched: the read view switches to latest-per-key (or back to full
+   * history) at once, and the topic's key index is rebuilt from the
+   * records already on disk, so the next append counts the dead weight
+   * that predates the flip and the amortized compact trigger stays
+   * honest (the same rebuild `setDurableLogKeyCompaction` performs on a
+   * global enable). Disabling is a view switch, not an un-delete:
+   * superseded records reappear in replay until a rewrite, appends stop
+   * maintaining the key index, and the superseded counts freeze. The
+   * per-key TTL gate (`setTopicKeyTtl`) follows the topic's effective
+   * flag too. An overridden topic no longer follows later
+   * `setDurableLogKeyCompaction` moves — the override pins it —
+   * while uncovered topics keep following the live global flag.
+   * (DIVERGENCE from EB-615: a per-topic rotation override does NOT pin
+   * — a full `setDurableLogSegmentRotation` clears every per-topic
+   * rotation override, the EB-591 precedent — but a per-topic
+   * key-compaction override does pin, along EB-612/613/614.)
+   *
+   * The change applies to the root log and every namespace child log,
+   * and is recorded in the subscription audit log as
+   * `topic_durable_log_key_compaction_revised` (with the topic and the
+   * previous and new flag in `detail`; `null` when the flag is cleared,
+   * since JSON has no `undefined` — the first revision of a topic
+   * reports the live global flag as its previous flag, since that is
+   * what the topic was following). A namespace registered after the
+   * revision opens its child log with the live bus mapping, like every
+   * other durable-log option. Inside a namespace child log the topic
+   * override wins over the child log's flag (which opens with the live
+   * bus flag). `getStats().durableLog.keyCompaction` stays global —
+   * per-topic state is observed through
+   * `getTopicDurableLogKeyCompaction` /
+   * `listTopicDurableLogKeyCompactions`.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
+   * retune and throws `RangeError` — unlike the construction-time
+   * option, which is silently ignored without a dir, a revision
+   * explicitly refuses. A bad topic or a non-boolean flag also throws
+   * `RangeError` with the live overrides and the audit log untouched.
+   * A revision identical to the topic's current override (including
+   * clearing a topic that holds no override) is a no-op with no audit
+   * — installing the live global flag as an override still counts as
+   * a change, since it pins the topic against later global moves.
+   *
+   * The revision itself is live-only: a restart clears every per-topic
+   * override (there is no construction-time option for them), and
+   * already-evicted history stays evicted.
+   *
+   * Orthogonal to EB-364 (that flips the bus-global switch — this one
+   * topic's switch alone; the same switch at a different granularity),
+   * to EB-221 / `setTopicKeyTtl` (that is the per-key TTL — this the
+   * master switch that gates it, per topic), to EB-322/323 (those retune
+   * the entry/byte retention bounds — this the keyed view switch), to
+   * EB-355 (that retunes the segment-rotation triggers — this the
+   * compaction switch), and to EB-612/613/614/615 (those retune the
+   * other per-topic dimensions — this the key-compaction switch).
+   *
+   * Throws `RangeError` for a bad actor, for an empty topic, for a
+   * non-boolean `enabled`, or when the bus has no `durableLogDir`.
+   */
+  setTopicDurableLogKeyCompaction(
+    topic: string,
+    enabled: boolean | undefined,
+    actor = 'system',
+  ): void {
+    assertValidActor(actor, 'setTopicDurableLogKeyCompaction');
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'setTopicDurableLogKeyCompaction requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (typeof topic !== 'string' || topic.length === 0) {
+      throw new RangeError('topic must be a non-empty string');
+    }
+    if (enabled !== undefined && typeof enabled !== 'boolean') {
+      throw new RangeError('setTopicDurableLogKeyCompaction: enabled must be a boolean');
+    }
+    const previous = this.topicDurableLogKeyCompactions.get(topic);
+    // Re-affirming the topic's current override is a no-op: no retune,
+    // no audit. (Installing the live global flag still counts: it pins
+    // the topic against later global moves.)
+    if (enabled === previous) {
+      return;
+    }
+    const oldEnabled = previous ?? this.durableLogKeyCompaction;
+    if (enabled === undefined) {
+      this.topicDurableLogKeyCompactions.delete(topic);
+    } else {
+      this.topicDurableLogKeyCompactions.set(topic, enabled);
+    }
+    log.setTopicKeyCompaction(topic, enabled);
+    for (const child of this.namespaceLogs.values()) {
+      child.setTopicKeyCompaction(topic, enabled);
+    }
+    this.auditSubscription({
+      action: 'topic_durable_log_key_compaction_revised',
+      actor,
+      detail: {
+        topic,
+        enabled: enabled ?? null,
+        oldEnabled,
+      },
+    });
+  }
+
+  /**
+   * Returns the live per-topic durable-log key-compaction override for
+   * one concrete topic (EB-616): `undefined` means no override is
+   * installed and the topic follows the live bus-global flag
+   * (`setDurableLogKeyCompaction`). Mirrors the flag
+   * `setTopicDurableLogKeyCompaction` last installed for the topic.
+   */
+  getTopicDurableLogKeyCompaction(topic: string): boolean | undefined {
+    return this.topicDurableLogKeyCompactions.get(topic);
+  }
+
+  /**
+   * Lists every per-topic durable-log key-compaction override currently
+   * installed (EB-616), in installation order — one row per concrete
+   * topic with an override. Topics without an override (following the
+   * live global flag) are not listed. The returned rows are fresh
+   * objects, so mutating them cannot move a live override.
+   */
+  listTopicDurableLogKeyCompactions(): Array<{
+    topic: string;
+    enabled: boolean;
+  }> {
+    return [...this.topicDurableLogKeyCompactions.entries()].map(
+      ([topic, enabled]) => ({
+        topic,
+        enabled,
+      }),
+    );
+  }
+
+  /**
    * Retunes the durable log's publish-dedup journal bound for one
    * concrete topic at runtime (EB-612).
    * `setTopicDurableLogPublishDedupMaxEntries(topic, maxEntries, actor?)`
@@ -29714,7 +29882,11 @@ export class EventBus {
    * flag in `detail`), so compaction-policy changes stay attributable.
    * A namespace registered after the revision opens its child log
    * with the live bus flag, like every other durable-log option. The
-   * live flag is visible in `getStats().durableLog.keyCompaction`.
+   * live flag is visible in `getStats().durableLog.keyCompaction`. A
+   * per-topic override installed via `setTopicDurableLogKeyCompaction`
+   * (EB-616) pins its topic against this global move — only topics
+   * without an override follow it (unlike the EB-615 rotation rule,
+   * where a global move clears every per-topic override).
    *
    * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
    * retune and throws `RangeError` — unlike the construction-time
@@ -38830,6 +39002,14 @@ export class EventBus {
       // inside this child log, exactly like the root log.
       for (const [topic, triggers] of this.topicDurableLogSegmentRotations) {
         child.setTopicSegmentRotation(topic, triggers);
+      }
+      // EB-616: a namespace registered after a per-topic
+      // key-compaction override opens its child log with the live bus
+      // mapping, like the EB-388 age overrides above. The child log
+      // already opens with the bus flag — the topic override wins over
+      // it inside this child log, exactly like the root log.
+      for (const [topic, enabled] of this.topicDurableLogKeyCompactions) {
+        child.setTopicKeyCompaction(topic, enabled);
       }
       // A restarted bus reopens the namespace's on-disk history: reseed
       // the bus-side sequence/stats cursors from it, like the root log's

@@ -1542,7 +1542,17 @@ library.
   disabled. A bus constructed without keyed compaction can still enable it; it fans out to the root
   log and every namespace child log (a namespace registered later opens with the live flag), requires a durable log (constructed with `durableLogDir` or enabled live via `setDurableLog`, EB-567), and is audited as `durable_log_key_compaction_revised` (`{ enabled, oldEnabled }`);
   an identical revision is a no-op with no audit, and the live flag is visible in
-  `getStats().durableLog.keyCompaction`. Readback volume is observable
+  `getStats().durableLog.keyCompaction`. Retune one topic's switch alone
+  with `setTopicDurableLogKeyCompaction(topic, enabled, actor?)` (EB-616): a snapshot topic can
+  compact to latest-per-key while an event-stream topic keeps its full history on the same bus;
+  pass `undefined` as `enabled` to clear the override and fall back to the live global flag.
+  Unlike the EB-615 rotation overrides, a key-compaction override pins the topic against later
+  global moves. The revision fans out to the root log and every namespace child log (a namespace
+  registered later opens with the live mapping), is audited as
+  `topic_durable_log_key_compaction_revised` (`{ topic, enabled, oldEnabled }`, `null` when
+  cleared), and is live-only — a restart clears every per-topic override. Observe the live
+  overrides with `getTopicDurableLogKeyCompaction(topic)` /
+  `listTopicDurableLogKeyCompactions()`. Readback volume is observable
   in `getStats().durableLog` (`s3Readbacks` pulls, `s3ReadbackBytes` downloaded bytes,
   `s3ReadbackCacheHits` cache hits) and renders as the `durablelog_s3_readbacks_total`,
   `durablelog_s3_readback_bytes_total`, and `durablelog_s3_readback_cache_hits_total`
