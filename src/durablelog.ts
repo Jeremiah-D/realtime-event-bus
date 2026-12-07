@@ -327,7 +327,8 @@ export interface DurableLogOptions {
    * `maxEntriesPerTopic` entries, so a hot topic cannot grow the log
    * without bound. Must be a positive integer. Default 10000. Mutable
    * at runtime via `setMaxEntriesPerTopic` — the bus exposes it as
-   * `setDurableLogMaxEntriesPerTopic` with a subscription-audit trail.
+   * `setDurableLogMaxEntriesPerTopic` with a subscription-audit trail —
+   * and per topic via `setTopicMaxEntriesPerTopic` (EB-614).
    */
   maxEntriesPerTopic?: number;
   /**
@@ -1738,7 +1739,9 @@ export interface ForkTopicResult {
  * Validates `DurableLogOptions.maxEntriesPerTopic` the way `open()` would
  * (EB-322): a positive integer. Throws `RangeError` on an illegal value —
  * before anything is mutated. Shared by `open()`,
- * `DurableTopicLog.setMaxEntriesPerTopic`, and
+ * `DurableTopicLog.setMaxEntriesPerTopic`,
+ * `DurableTopicLog.setTopicMaxEntriesPerTopic` (EB-614, defined values
+ * only — `undefined` clears a per-topic override), and
  * `EventBus.setDurableLogMaxEntriesPerTopic`, so a value that could not be
  * set at construction cannot be revised in later either.
  */
@@ -1787,8 +1790,9 @@ export class DurableTopicLog {
    * Per-topic entry budget (`maxEntriesPerTopic`), `10000` when
    * unconfigured. Mutable at runtime via `setMaxEntriesPerTopic` — the
    * bus exposes it as `setDurableLogMaxEntriesPerTopic` with a
-   * subscription-audit trail. Every use site reads the live value, so
-   * a revised bound governs from the next append-triggered compact.
+   * subscription-audit trail — and per topic via
+   * `setTopicMaxEntriesPerTopic` (EB-614). Every use site reads the live
+   * value, so a revised bound governs from the next append-triggered compact.
    */
   private maxEntriesPerTopic: number;
   /**
@@ -2052,6 +2056,16 @@ export class DurableTopicLog {
    * on first access (namespace child logs included).
    */
   private readonly topicMaxAgeMs = new Map<string, number>();
+  /**
+   * EB-614: per-topic entry budgets, exact topics only. A topic present
+   * here compacts under its own `maxEntriesPerTopic` instead of the
+   * bus-global value — and no longer follows later global moves (the
+   * override pins it) until cleared. Absent topics keep following the
+   * live global value. Runtime-only: restart recovery does not restore
+   * it — the bus re-applies its live mapping on first access (namespace
+   * child logs included).
+   */
+  private readonly topicMaxEntriesPerTopic = new Map<string, number>();
   /** Clock source for the retention cutoff; defaults to `Date.now`. */
   private readonly now: () => number;
   /** Records evicted by time-based retention, across compactions. */
@@ -2296,6 +2310,48 @@ export class DurableTopicLog {
   /** EB-388: the per-topic age-retention override for one exact topic, if any. */
   topicMaxAge(topic: string): number | undefined {
     return this.topicMaxAgeMs.get(topic);
+  }
+
+  /**
+   * Changes the per-topic entry budget for one exact topic at runtime
+   * (EB-614). Pass `undefined` to clear the topic's override and fall
+   * back to the live bus-global `maxEntriesPerTopic`, the same clear
+   * semantic as `setTopicMaxAgeMs`. Returns the previous override
+   * (`undefined` when the topic followed the global bound). Throws
+   * `RangeError` for a non-positive-integer value, leaving the live
+   * override exactly as it was. The change takes effect on the next
+   * append-triggered compact of the topic — already-persisted records
+   * are untouched, a tightened bound does not force an immediate
+   * compact, and a loosened bound simply allows more capacity. The bus
+   * wraps this as `setTopicDurableLogMaxEntriesPerTopic` and records
+   * the change in the subscription audit log
+   * (`topic_durable_log_max_entries_per_topic_revised`).
+   */
+  setTopicMaxEntriesPerTopic(
+    topic: string,
+    maxEntries: number | undefined,
+  ): number | undefined {
+    if (maxEntries !== undefined) assertValidDurableLogMaxEntriesPerTopic(maxEntries);
+    const previous = this.topicMaxEntriesPerTopic.get(topic);
+    if (maxEntries === undefined) this.topicMaxEntriesPerTopic.delete(topic);
+    else this.topicMaxEntriesPerTopic.set(topic, maxEntries);
+    return previous;
+  }
+
+  /** EB-614: the per-topic entry-budget override for one exact topic, if any. */
+  topicMaxEntries(topic: string): number | undefined {
+    return this.topicMaxEntriesPerTopic.get(topic);
+  }
+
+  /**
+   * EB-614: the entry budget in force for one topic — its own override
+   * when one is installed, otherwise the live global bound. The compact
+   * trigger and the compact slice both read this, so an overridden topic
+   * ignores later global moves until cleared, exactly like the EB-388
+   * age override in `applyRetention`.
+   */
+  private effectiveMaxEntriesPerTopic(topic: string): number {
+    return this.topicMaxEntriesPerTopic.get(topic) ?? this.maxEntriesPerTopic;
   }
 
   /**
@@ -3879,10 +3935,15 @@ export class DurableTopicLog {
     const liveCount = this.entryCounts.get(record.topic) ?? 0;
     const liveBytes = this.topicBytes.get(record.topic) ?? 0;
     const superseded = this.supersededCounts.get(record.topic) ?? 0;
+    // EB-614: the trigger reads the bound in force for this topic — its
+    // own override when one is installed, otherwise the live global
+    // bound — so a tightened topic compacts on its own schedule and a
+    // loosened one is not cut short by the global trigger.
+    const bound = this.effectiveMaxEntriesPerTopic(record.topic);
     if (
-      liveCount > this.maxEntriesPerTopic * 2 ||
+      liveCount > bound * 2 ||
       (this.maxBytesPerTopic !== undefined && liveBytes > this.maxBytesPerTopic * 2) ||
-      (this.keyCompaction && superseded >= this.maxEntriesPerTopic)
+      (this.keyCompaction && superseded >= bound)
     ) {
       this.compact(record.topic);
     }
@@ -4625,7 +4686,9 @@ export class DurableTopicLog {
    * bus-global `maxAgeMs`) applies first — records older than
    * `now - maxAgeMs` are evicted, except the seq-0 delayed-delivery
    * schedule records, which are timer intents and never age out — then
-   * the count bound trims the survivors, so both constraints hold.
+   * the count bound (the topic's EB-614 override when installed, else
+   * the bus-global `maxEntriesPerTopic`) trims the survivors, so both
+   * constraints hold.
    */
   private compact(topic: string): void {
     const records = this.readFileRecords(topic);
@@ -4662,10 +4725,15 @@ export class DurableTopicLog {
     // set the key TTL <= `maxAgeMs` to keep the baseline guarantee for
     // every key).
     const retained = this.applyRetention(topic, this.applyKeyTtl(topic, records));
+    // EB-614: the count slice reads the bound in force for this topic —
+    // its own override when one is installed, otherwise the live global
+    // bound — under keyed compaction the same bound sizes the
+    // latest-per-key set.
+    const bound = this.effectiveMaxEntriesPerTopic(topic);
     return this.applyBytesBound(
       this.keyCompaction
-        ? compactKeyed(retained, this.maxEntriesPerTopic)
-        : retained.slice(-this.maxEntriesPerTopic),
+        ? compactKeyed(retained, bound)
+        : retained.slice(-bound),
     );
   }
 

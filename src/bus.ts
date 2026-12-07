@@ -173,7 +173,7 @@ import {
   type RemediationActionResult,
   type RemediationReport,
 } from './remediate.ts';
-import { DurableTopicLog, NAMESPACE_LOG_KEY_PREFIX, assertValidDurableLogPublishDedupMaxEntries, assertValidRetainLocalSegments, type DurableLogRecord, type ForkTopicOptions, type ForkTopicResult, type MergeTopicsResult, type ReadbackCacheLimits, type SegmentChainReport, type SegmentChecksumFailure, type SegmentOffloadOptions, type SegmentRotationOptions, type SplitTopicPredicate, type SplitTopicsResult } from './durablelog.ts';
+import { DurableTopicLog, NAMESPACE_LOG_KEY_PREFIX, assertValidDurableLogMaxEntriesPerTopic, assertValidDurableLogPublishDedupMaxEntries, assertValidRetainLocalSegments, type DurableLogRecord, type ForkTopicOptions, type ForkTopicResult, type MergeTopicsResult, type ReadbackCacheLimits, type SegmentChainReport, type SegmentChecksumFailure, type SegmentOffloadOptions, type SegmentRotationOptions, type SplitTopicPredicate, type SplitTopicsResult } from './durablelog.ts';
 import { exportTopicData as exportTopicDataFromLog, importTopicData as importTopicDataIntoLog, type ImportTopicDataResult } from './topic-data-export.ts';
 import {
   OutboxRelay,
@@ -19492,6 +19492,21 @@ export class EventBus {
    */
   private topicDurableLogRetainLocalSegments = new Map<string, number>();
   /**
+   * Per-topic durable-log entry-budget overrides (EB-614): maps a
+   * concrete topic name to its own `maxEntriesPerTopic`. A topic present
+   * here compacts under its override and no longer follows later
+   * `setDurableLogMaxEntriesPerTopic` moves (the override pins it)
+   * until cleared; a topic absent from the map keeps following the
+   * live global value. Live-only — a restart clears every per-topic
+   * override (unlike the bus-wide bound, which restores its
+   * construction-time value), and there is no construction-time option
+   * for them. Tunable at runtime via
+   * `setTopicDurableLogMaxEntriesPerTopic`, fanned out to the root
+   * log and every namespace child log; a namespace registered later
+   * reads this live mapping when its child log opens.
+   */
+  private topicDurableLogMaxEntriesPerTopic = new Map<string, number>();
+  /**
    * Bus-level global publish rate limiter (EB-180, see
    * `EventBusOptions.globalPublishRateLimit`). `undefined` when
    * unconfigured — the publish path then pays a single `undefined`
@@ -26082,6 +26097,148 @@ export class EventBus {
       topic,
       maxAgeMs,
     }));
+  }
+
+  /**
+   * Retunes the durable log's per-topic entry budget for one concrete
+   * topic at runtime (EB-614).
+   * `setTopicDurableLogMaxEntriesPerTopic(topic, maxEntriesPerTopic, actor?)`
+   * installs the topic's own retained-entry bound: the topic's file
+   * compacts down to the newest `maxEntriesPerTopic` entries at its
+   * next append-triggered compact, without moving any sibling topic or
+   * the live global bound. Pass `undefined` to clear the topic's
+   * override and fall back to the live bus-global value, the same clear
+   * semantic as `setTopicDurableLogMaxAgeMs` (EB-388).
+   *
+   * Only the topic's bound moves — the retention mechanism itself is
+   * untouched: the amortized 2x compact trigger keeps reading the bound
+   * live, and the records already persisted are retained, never cleared
+   * or rewritten. The new bound governs from the next append-triggered
+   * compact of the topic: tightening it does not force an immediate
+   * compact (the next append past twice the new bound rewrites the
+   * file down to the newest entries under it), while loosening it
+   * simply allows more capacity; to reclaim the space at once after
+   * tightening, call `triggerDurableLogCompaction(topic?, actor?)`
+   * (EB-573). An overridden topic no longer follows later
+   * `setDurableLogMaxEntriesPerTopic` moves — the override pins it —
+   * while uncovered topics keep following the live global value.
+   *
+   * The change applies to the root log and every namespace child log,
+   * and is recorded in the subscription audit log as
+   * `topic_durable_log_max_entries_per_topic_revised` (with the topic
+   * and the previous and new bound in `detail`; `null` when the bound
+   * is cleared, since JSON has no `undefined` — the first revision of
+   * a topic reports the live global value as its previous bound, since
+   * that is what the topic was following). A namespace registered after
+   * the revision opens its child log with the live bus mapping, like
+   * every other durable-log option. `getStats().durableLog` stays
+   * global — per-topic state is observed through
+   * `getTopicDurableLogMaxEntriesPerTopic` /
+   * `listTopicDurableLogMaxEntriesPerTopic`.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
+   * retune and throws `RangeError` — unlike the construction-time
+   * option, which is silently ignored without a dir, a revision
+   * explicitly refuses. A bad topic or a non-positive-integer bound
+   * also throws `RangeError` with the live overrides and the audit log
+   * untouched: validation reuses the construction-time rule
+   * (`assertValidDurableLogMaxEntriesPerTopic`: a positive integer).
+   * A revision identical to the topic's current override (including
+   * clearing a topic that holds no override) is a no-op with no audit
+   * — installing the live global value as an override still counts as
+   * a change, since it pins the topic against later global moves.
+   *
+   * The revision itself is live-only: a restart clears every per-topic
+   * override (there is no construction-time option for them), and
+   * already-evicted history stays evicted.
+   *
+   * Orthogonal to EB-322 (that retunes the bus-global entry-count
+   * bound — this its per-topic override), to EB-388 (that retunes the
+   * per-topic age bound — this the entry-count bound), to EB-323/EB-611
+   * (that retune the byte bound — this the entry-count bound), to
+   * EB-612 (that retunes the per-topic publish-dedup journal bound —
+   * this the retained-entry bound), and to EB-613 (that retunes the
+   * per-topic offload local-retain segment count — this the log's own
+   * entry retention).
+   *
+   * Throws `RangeError` for a bad actor, for an empty topic, for a
+   * non-positive-integer `maxEntriesPerTopic`, or when the bus has no
+   * `durableLogDir`.
+   */
+  setTopicDurableLogMaxEntriesPerTopic(
+    topic: string,
+    maxEntriesPerTopic: number | undefined,
+    actor = 'system',
+  ): void {
+    assertValidActor(actor, 'setTopicDurableLogMaxEntriesPerTopic');
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'setTopicDurableLogMaxEntriesPerTopic requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (typeof topic !== 'string' || topic.length === 0) {
+      throw new RangeError('topic must be a non-empty string');
+    }
+    if (maxEntriesPerTopic !== undefined) {
+      assertValidDurableLogMaxEntriesPerTopic(maxEntriesPerTopic);
+    }
+    const previous = this.topicDurableLogMaxEntriesPerTopic.get(topic);
+    // Re-affirming the topic's current override is a no-op: no retune,
+    // no audit. (Installing the live global value still counts: it pins
+    // the topic against later global moves.)
+    if (maxEntriesPerTopic === previous) {
+      return;
+    }
+    const oldMaxEntriesPerTopic = previous ?? log.currentMaxEntriesPerTopic();
+    if (maxEntriesPerTopic === undefined) {
+      this.topicDurableLogMaxEntriesPerTopic.delete(topic);
+    } else {
+      this.topicDurableLogMaxEntriesPerTopic.set(topic, maxEntriesPerTopic);
+    }
+    log.setTopicMaxEntriesPerTopic(topic, maxEntriesPerTopic);
+    for (const child of this.namespaceLogs.values()) {
+      child.setTopicMaxEntriesPerTopic(topic, maxEntriesPerTopic);
+    }
+    this.auditSubscription({
+      action: 'topic_durable_log_max_entries_per_topic_revised',
+      actor,
+      detail: {
+        topic,
+        maxEntriesPerTopic: maxEntriesPerTopic ?? null,
+        oldMaxEntriesPerTopic,
+      },
+    });
+  }
+
+  /**
+   * Returns the live per-topic durable-log entry-budget override for
+   * one concrete topic (EB-614): `undefined` means no override is
+   * installed and the topic follows the live bus-global value
+   * (`setDurableLogMaxEntriesPerTopic`). Mirrors the value
+   * `setTopicDurableLogMaxEntriesPerTopic` last installed for the topic.
+   */
+  getTopicDurableLogMaxEntriesPerTopic(topic: string): number | undefined {
+    return this.topicDurableLogMaxEntriesPerTopic.get(topic);
+  }
+
+  /**
+   * Lists every per-topic durable-log entry-budget override currently
+   * installed (EB-614), in installation order — one row per concrete
+   * topic with an override. Topics without an override (following the
+   * live global value) are not listed. The returned rows are fresh
+   * objects, so mutating them cannot move a live override.
+   */
+  listTopicDurableLogMaxEntriesPerTopic(): Array<{
+    topic: string;
+    maxEntriesPerTopic: number;
+  }> {
+    return [...this.topicDurableLogMaxEntriesPerTopic.entries()].map(
+      ([topic, maxEntriesPerTopic]) => ({
+        topic,
+        maxEntriesPerTopic,
+      }),
+    );
   }
 
   /**
@@ -38391,6 +38548,12 @@ export class EventBus {
         for (const [topic, retain] of this.topicDurableLogRetainLocalSegments) {
           child.setTopicRetainLocalSegments(topic, retain);
         }
+      }
+      // EB-614: a namespace registered after a per-topic entry-budget
+      // override opens its child log with the live bus mapping, like
+      // the EB-388 age overrides above.
+      for (const [topic, maxEntries] of this.topicDurableLogMaxEntriesPerTopic) {
+        child.setTopicMaxEntriesPerTopic(topic, maxEntries);
       }
       // A restarted bus reopens the namespace's on-disk history: reseed
       // the bus-side sequence/stats cursors from it, like the root log's

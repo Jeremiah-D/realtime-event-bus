@@ -990,7 +990,25 @@ library.
   to the root log and every namespace child log
   (a namespace registered later opens with the live bound), requires a durable log (constructed with `durableLogDir` or enabled live via `setDurableLog`, EB-567; a bus without one throws `RangeError`), and is
   audited as `durable_log_max_entries_revised` (old and new bound); an
-  identical revision is a no-op with no audit. Retune the per-topic byte
+  identical revision is a no-op with no audit. Retune one topic's entry
+  budget live with `setTopicDurableLogMaxEntriesPerTopic(topic, n, actor?)`
+  (EB-614): only that topic's retained entries trim under its own bound —
+  sibling topics keep following the live global bound, and an overridden
+  topic no longer follows later global moves (the override pins it) until
+  cleared with `undefined`, which falls back to the live global value;
+  tightening does not force an immediate compact (the next append past
+  twice the new bound rewrites the file down to the newest entries under
+  it), loosening governs from the next compact. It fans out to the root
+  log and every namespace child log (a namespace registered later opens
+  with the live mapping), requires a durable log, and is audited as
+  `topic_durable_log_max_entries_per_topic_revised` (`{ topic,
+  maxEntriesPerTopic, oldMaxEntriesPerTopic }`, `null` when cleared — the
+  first revision of a topic reports the live global bound as its previous
+  bound); an identical revision is a no-op with no audit.
+  `getTopicDurableLogMaxEntriesPerTopic(topic)` /
+  `listTopicDurableLogMaxEntriesPerTopic()` observe the live overrides;
+  revisions are live-only — a restart clears every per-topic override.
+  Retune the per-topic byte
   budget live with `setDurableLogMaxBytesPerTopic(maxBytesPerTopic,
   actor?)` (EB-323): pass `undefined` to clear the byte bound and return
   to count-only retention; only the bound moves, already-persisted
