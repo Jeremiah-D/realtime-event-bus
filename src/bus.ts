@@ -29818,6 +29818,124 @@ export class EventBus {
   }
 
   /**
+   * Returns the live local-retain segment count one namespace's child
+   * log currently carries for its S3 offload (EB-621) — the value
+   * `reviseNamespaceDurableLogRetainLocalSegments` (EB-590) last
+   * installed for that namespace, or the bus-global count it opened
+   * with / a later global `setDurableLogRetainLocalSegments` fan-out
+   * moved it to. This is a live readback, not a pinned override: a
+   * global revision moves every child log, and the readback follows.
+   * `undefined` when the namespace is unknown, has no child log, or
+   * its child log has no offload installed — an unknown namespace
+   * reads the same way instead of throwing. `Infinity` (full local
+   * retention, the construction default) reads back as `Infinity`.
+   */
+  getNamespaceDurableLogRetainLocalSegments(
+    namespace: string,
+  ): number | undefined {
+    return this.namespaceLogs.get(namespace)?.currentRetainLocalSegments();
+  }
+
+  /**
+   * Lists the live local-retain segment count of every namespace
+   * whose child log currently has S3 offload installed (EB-621), in
+   * namespace registration order. Namespaces with no child log or
+   * with offload not installed (including after
+   * `disableNamespaceDurableLogSegmentOffload`, EB-589) are not
+   * listed. The returned rows are fresh objects.
+   */
+  listNamespaceDurableLogRetainLocalSegments(): Array<{
+    namespace: string;
+    retainLocalSegments: number;
+  }> {
+    const rows: Array<{ namespace: string; retainLocalSegments: number }> = [];
+    for (const [namespace, child] of this.namespaceLogs) {
+      const retainLocalSegments = child.currentRetainLocalSegments();
+      if (retainLocalSegments !== undefined) {
+        rows.push({ namespace, retainLocalSegments });
+      }
+    }
+    return rows;
+  }
+
+  /**
+   * Returns the live S3 offload key prefix one namespace's child log
+   * currently walks (EB-621) — the value
+   * `reviseNamespaceDurableLogSegmentOffloadKeyPrefix` (EB-586) last
+   * installed for that namespace, or the bus-global prefix it opened
+   * with / a later global `reviseDurableLogSegmentOffloadKeyPrefix`
+   * fan-out moved it to. A live readback, not a pinned override: a
+   * global revision moves every child log, and the readback follows.
+   * `undefined` when the namespace is unknown, has no child log, or
+   * its child log has no offload installed — an unknown namespace
+   * reads the same way instead of throwing.
+   */
+  getNamespaceDurableLogSegmentOffloadKeyPrefix(
+    namespace: string,
+  ): string | undefined {
+    return this.namespaceLogs.get(namespace)?.currentOffloadKeyPrefix();
+  }
+
+  /**
+   * Lists the live S3 offload key prefix of every namespace whose
+   * child log currently has offload installed (EB-621), in namespace
+   * registration order. Namespaces with no child log or with offload
+   * not installed (including after
+   * `disableNamespaceDurableLogSegmentOffload`, EB-589) are not
+   * listed. The returned rows are fresh objects.
+   */
+  listNamespaceDurableLogSegmentOffloadKeyPrefixes(): Array<{
+    namespace: string;
+    keyPrefix: string;
+  }> {
+    const rows: Array<{ namespace: string; keyPrefix: string }> = [];
+    for (const [namespace, child] of this.namespaceLogs) {
+      const keyPrefix = child.currentOffloadKeyPrefix();
+      if (keyPrefix !== undefined) {
+        rows.push({ namespace, keyPrefix });
+      }
+    }
+    return rows;
+  }
+
+  /**
+   * Returns whether one namespace's child log currently has S3
+   * segment offload installed (EB-621): `true` while uploads are
+   * armed, `false` when the child log exists but offload was never
+   * installed on it or was stopped with
+   * `disableNamespaceDurableLogSegmentOffload` (EB-589), and
+   * `undefined` when the namespace is unknown or has no child log —
+   * an unknown namespace reads the same way instead of throwing.
+   * The three states stay distinct so an operator can tell "this
+   * tenant stopped uploading" from "there is no such tenant log".
+   */
+  getNamespaceDurableLogSegmentOffloadEnabled(
+    namespace: string,
+  ): boolean | undefined {
+    const child = this.namespaceLogs.get(namespace);
+    if (child === undefined) return undefined;
+    return child.currentSegmentOffload() !== undefined;
+  }
+
+  /**
+   * Lists the S3 offload enabled state of every namespace that has
+   * a child log (EB-621), in namespace registration order — one row
+   * per child log, `enabled: false` included, so a disabled tenant
+   * stays visible instead of silently dropping off the list.
+   * Namespaces with no child log are not listed. The returned rows
+   * are fresh objects.
+   */
+  listNamespaceDurableLogSegmentOffloadEnabled(): Array<{
+    namespace: string;
+    enabled: boolean;
+  }> {
+    return [...this.namespaceLogs.entries()].map(([namespace, child]) => ({
+      namespace,
+      enabled: child.currentSegmentOffload() !== undefined,
+    }));
+  }
+
+  /**
    * The offload options a namespace child log opens with (EB-579):
    * the bus's live offload configuration — the same S3 client, key
    * prefix, retain count, and readback-cache bounds the root log

@@ -1535,7 +1535,7 @@ library.
   in `getNamespaceDurableLogSegmentOffloadClientIsDryRun(namespace)`
   and the stored overrides in
   `listNamespaceDurableLogSegmentOffloadClients()` (dry-run brands
-  only — the client itself is never returned). Enable offload live with
+  only — the client itself is never returned). Read one namespace's live offload state back with `getNamespaceDurableLogRetainLocalSegments(namespace)`, `getNamespaceDurableLogSegmentOffloadKeyPrefix(namespace)`, and `getNamespaceDurableLogSegmentOffloadEnabled(namespace)` (EB-621), with the `listNamespaceDurableLogRetainLocalSegments()`, `listNamespaceDurableLogSegmentOffloadKeyPrefixes()`, and `listNamespaceDurableLogSegmentOffloadEnabled()` counterparts: live readbacks, not pinned overrides — a global revision fans out to every child log and the readback follows; an unknown namespace or one with no child log reads `undefined` instead of throwing, a child log with offload stopped reads `enabled: false` with retain/key-prefix back to `undefined`, and the retain/key-prefix lists only carry namespaces with offload installed while the enabled list carries every child log. Enable offload live with
   `setDurableLogSegmentOffload(opts, actor?)` (EB-571): it installs the
   S3 upload channel on a bus with a durable log but no offload, so a
   running bus gains the cold-storage export without restarting; segment
