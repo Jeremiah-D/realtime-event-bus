@@ -19776,6 +19776,23 @@ export class EventBus {
    */
   private durableLogOffloadClient?: RemoteSegmentS3Client;
   /**
+   * Per-namespace durable-log S3 offload client overrides (EB-619) —
+   * the client `reviseNamespaceDurableLogSegmentOffloadClient` last
+   * installed for one namespace's child log, so that tenant's uploads
+   * and readbacks walk its own transport (rotated credentials, an
+   * isolated endpoint, a solo dry-run rehearsal) while the root log
+   * and every sibling namespace keep the bus-global client. A stored
+   * override pins the namespace against later global client swaps
+   * (along EB-606's per-namespace age overrides): the global fan-out
+   * skips it, and a namespace deleted and re-registered re-opens its
+   * child log with the stored client (see `segmentOffloadForNamespace`).
+   * The clients themselves are never exposed — only their dry-run
+   * brands escape (a real client holds credentials). Cleared whole
+   * by a global disable (EB-585) and by a fresh install (EB-571);
+   * live-only — a restart restores the construction-time client.
+   */
+  private namespaceDurableLogSegmentOffloadClients = new Map<string, RemoteSegmentS3Client>();
+  /**
    * Subscription lifecycle audit log (EB-78): always present, always
    * records into its bounded in-memory index; persists to daily JSONL
    * files only when `EventBusOptions.subscriptionAuditDir` was given.
@@ -28960,6 +28977,11 @@ export class EventBus {
     // refuse.
     const namespaces: string[] = [];
     for (const [prefix, child] of this.namespaceLogs) {
+      // EB-619: a namespace with a stored per-namespace client
+      // override keeps its own client — the override pins it against
+      // this global move (along EB-606's per-namespace age
+      // overrides), so it is neither retuned nor listed.
+      if (this.namespaceDurableLogSegmentOffloadClients.has(prefix)) continue;
       if (child.currentRetainLocalSegments() !== undefined) {
         child.retuneOffloadClient(s3);
         namespaces.push(prefix);
@@ -29099,6 +29121,10 @@ export class EventBus {
     // next install records its own client (along
     // `setDurableLogSegmentOffload`).
     this.durableLogOffloadClient = undefined;
+    // EB-619: the disable stops every child log, so no per-namespace
+    // client override survives it — a later fresh install starts
+    // every namespace on the installed client.
+    this.namespaceDurableLogSegmentOffloadClients.clear();
     this.auditSubscription({
       action: 'durable_log_segment_offload_disabled',
       actor,
@@ -29479,6 +29505,213 @@ export class EventBus {
   }
 
   /**
+   * Revises one namespace's durable-log S3 offload client live
+   * (EB-619), the single-namespace twin of
+   * `setDurableLogSegmentOffloadClient` (EB-399):
+   * `reviseNamespaceDurableLogSegmentOffloadClient(namespace, s3, actor?)`
+   * swaps the transport that namespace's child log uploads sealed
+   * segments with, reads its remote manifest through, and pulls
+   * trimmed segments back down through — so one tenant's expiring
+   * credentials can be rotated, its endpoint fault isolated, or a
+   * dry-run rehearsal run for it alone, without restarting the bus
+   * (which would drop every live subscription, queue, and replay
+   * position) and without moving the root log or any sibling
+   * namespace. Pass `undefined` to clear the namespace's override
+   * and fall back to the live bus-global client.
+   *
+   * Only that namespace's client moves — the key prefix, namespace,
+   * `retainLocalSegments`, readback-cache bounds, and segment
+   * rotation are untouched, and segments already uploaded are not
+   * re-pushed (the manifest entries stand; only later uploads and
+   * readbacks walk the new client). The new client governs from the
+   * next offload call: the next `offloadNow` pass, the next manifest
+   * load, the next remote readback. Both clients must serve the same
+   * bucket and key space; that is the operator's precondition — only
+   * the credentials, the endpoint, or the dry-run brand may change
+   * (a client over a different key space would read an empty
+   * manifest and re-upload, and trimmed segments would read back as
+   * missing). A dry-run client (`isDryRun === true`, `DryRunS3Client`)
+   * rehearses only for that namespace: its next pass records
+   * intended keys and never uploads, writes a manifest, or trims
+   * local segments, while siblings keep really uploading — clearing
+   * the override (or swapping back to a real client) resumes real
+   * uploads.
+   *
+   * A stored override pins the namespace against later global client
+   * swaps (along EB-606's per-namespace age overrides):
+   * `setDurableLogSegmentOffloadClient` skips an overridden
+   * namespace, and its audit `namespaces` lists only the child logs
+   * actually fanned out to. A namespace deleted and re-registered
+   * re-opens its child log with the stored client (see
+   * `segmentOffloadForNamespace`), but an override alone never
+   * enables offload — with no global install the child opens without
+   * it. A global disable (`disableDurableLogSegmentOffload`, EB-585)
+   * and a fresh install (`setDurableLogSegmentOffload`, EB-571) both
+   * clear every override. The change is recorded in the subscription
+   * audit log as `durable_log_namespace_segment_offload_client_revised`
+   * (with `namespace` and the previous and new dry-run brands in
+   * `detail`; an absent brand is recorded as `null`). Only the
+   * dry-run booleans are recorded — never an endpoint or a
+   * credential — and there is no getter that returns the client
+   * itself, since a real client holds credentials; observe the
+   * overrides through
+   * `getNamespaceDurableLogSegmentOffloadClientIsDryRun` /
+   * `listNamespaceDurableLogSegmentOffloadClients`.
+   *
+   * Fail-closed, along EB-586 / EB-590: a bus with no durable log —
+   * neither constructed with `durableLogDir` nor enabled live via
+   * `setDurableLog` (EB-567) — has none to retune and throws
+   * `RangeError`. A namespace that was never registered throws
+   * likewise (`unknown namespace`, along `deleteNamespace`), and a
+   * namespace registered before the durable log was enabled has no
+   * child log — its topics fell back to the root log, which the
+   * global revision (EB-399) already covers — so it refuses rather
+   * than revising the root log. A child log without offload
+   * installed refuses likewise: install offload first with
+   * `setDurableLogSegmentOffload` (EB-571) — there is no S3 client or
+   * remote key space for the new client to serve (this revision
+   * never enables offload for one namespace alone). A client that is
+   * not a usable `RemoteSegmentS3Client` throws `RangeError` with
+   * the live client, the stored overrides, and the audit log
+   * untouched: validation reuses the journal's five-method gate
+   * (`DurableTopicLog.retuneOffloadClient`) before anything moves.
+   * Re-installing the very client object already stored as the
+   * namespace's override is a no-op with no audit, as is clearing a
+   * namespace that holds no override; installing the live global
+   * client object as an override still counts as a change, since it
+   * pins the namespace against later global swaps. The revision is
+   * live-only: a restart restores the construction-time client.
+   *
+   * Orthogonal to EB-399 (that swaps the client for the root log and
+   * every namespace at once — this one namespace's child log alone),
+   * to EB-586 (that revises one namespace's offload key prefix —
+   * this its client; the key space itself never moves here), to
+   * EB-589 (that disables one namespace's upload channel — this
+   * swaps its transport and keeps uploading), and to EB-361 / EB-362
+   * (those retune the readback-cache bounds / the local retain count
+   * on an offloaded bus — this the upload transport).
+   *
+   * Throws `RangeError` for a bad actor, for an invalid namespace
+   * prefix, for an unusable client, when the bus has no durable log
+   * (neither constructed with `durableLogDir` nor enabled live via
+   * `setDurableLog`, EB-567), when the namespace is unknown, when the
+   * namespace has no child log, or when the child log has no segment
+   * offload installed.
+   */
+  reviseNamespaceDurableLogSegmentOffloadClient(
+    namespace: string,
+    s3: RemoteSegmentS3Client | undefined,
+    actor = 'system',
+  ): void {
+    assertValidActor(actor, 'reviseNamespaceDurableLogSegmentOffloadClient');
+    validateNamespacePrefix(namespace);
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'reviseNamespaceDurableLogSegmentOffloadClient requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (!this.namespaces.has(namespace)) {
+      throw new RangeError(`unknown namespace "${namespace}"`);
+    }
+    const child = this.namespaceLogs.get(namespace);
+    if (child === undefined) {
+      throw new RangeError(
+        `reviseNamespaceDurableLogSegmentOffloadClient: namespace "${namespace}" was registered before the durable log was enabled and has no child log`,
+      );
+    }
+    // The retain count exists exactly when offload is enabled — a
+    // real client's `isDryRun` may itself be `undefined`, so it
+    // cannot gate (along EB-399 / EB-590).
+    if (child.currentRetainLocalSegments() === undefined) {
+      throw new RangeError(
+        'reviseNamespaceDurableLogSegmentOffloadClient requires EventBusOptions.durableLogSegmentOffload to be set: use setDurableLogSegmentOffload to enable offload live',
+      );
+    }
+    const override = this.namespaceDurableLogSegmentOffloadClients.get(namespace);
+    if (s3 === undefined) {
+      // Clearing a namespace that holds no override is a no-op: it
+      // already follows the live global client, so nothing moves and
+      // nothing is audited.
+      if (override === undefined) {
+        return;
+      }
+      // Fall back to the live bus-global client. It is always set
+      // while a child log has offload installed (an install records
+      // it, and a global disable clears every override), so the
+      // retune cannot refuse on shape — the global client already
+      // passed the same gate.
+      const global = this.durableLogOffloadClient;
+      const oldIsDryRun =
+        global === undefined ? override.isDryRun : child.retuneOffloadClient(global);
+      this.namespaceDurableLogSegmentOffloadClients.delete(namespace);
+      this.auditSubscription({
+        action: 'durable_log_namespace_segment_offload_client_revised',
+        actor,
+        detail: {
+          namespace,
+          isDryRun: global?.isDryRun ?? null,
+          oldIsDryRun: oldIsDryRun ?? null,
+        },
+      });
+      return;
+    }
+    // Re-installing the stored override client is a no-op: no
+    // retune, no audit.
+    if (s3 === override) {
+      return;
+    }
+    // `retuneOffloadClient` validates the five-method shape before
+    // moving anything, so an illegal client leaves the live client
+    // and the stored overrides untouched.
+    const oldIsDryRun = child.retuneOffloadClient(s3);
+    this.namespaceDurableLogSegmentOffloadClients.set(namespace, s3);
+    this.auditSubscription({
+      action: 'durable_log_namespace_segment_offload_client_revised',
+      actor,
+      detail: {
+        namespace,
+        isDryRun: s3.isDryRun ?? null,
+        oldIsDryRun: oldIsDryRun ?? null,
+      },
+    });
+  }
+
+  /**
+   * Returns whether the S3 offload client one namespace's child log
+   * currently walks is a dry-run (rehearsal) client (EB-619) — the
+   * stored per-namespace override's brand when one is installed,
+   * else the live bus-global client's brand the namespace follows;
+   * `undefined` when offload is not enabled for that namespace or
+   * when the live client carries no dry-run brand (a real client).
+   * The client itself is never returned: it may hold credentials.
+   */
+  getNamespaceDurableLogSegmentOffloadClientIsDryRun(
+    namespace: string,
+  ): boolean | undefined {
+    const override = this.namespaceDurableLogSegmentOffloadClients.get(namespace);
+    if (override !== undefined) return override.isDryRun;
+    return this.namespaceLogs.get(namespace)?.currentOffloadClientIsDryRun();
+  }
+
+  /**
+   * Lists every per-namespace durable-log S3 offload client override
+   * currently installed (EB-619), in installation order — one row
+   * per namespace with a stored override, carrying only its dry-run
+   * brand. Namespaces without an override (following the live
+   * bus-global client) are not listed, and the client objects
+   * themselves are never returned: a real client holds credentials.
+   */
+  listNamespaceDurableLogSegmentOffloadClients(): Array<{
+    namespace: string;
+    isDryRun: boolean | undefined;
+  }> {
+    return [...this.namespaceDurableLogSegmentOffloadClients.entries()].map(
+      ([namespace, s3]) => ({ namespace, isDryRun: s3.isDryRun }),
+    );
+  }
+
+  /**
    * The offload options a namespace child log opens with (EB-579):
    * the bus's live offload configuration — the same S3 client, key
    * prefix, retain count, and readback-cache bounds the root log
@@ -29494,8 +29727,14 @@ export class EventBus {
    */
   private segmentOffloadForNamespace(prefix: string): SegmentOffloadOptions | undefined {
     const installed = this.durableLog?.currentSegmentOffload();
-    const s3 = this.durableLogOffloadClient;
-    if (installed === undefined || s3 === undefined) return undefined;
+    const global = this.durableLogOffloadClient;
+    // EB-619: a stored per-namespace client override wins over the
+    // bus-global client, so a namespace deleted and re-registered
+    // re-opens with its own transport — but an override alone never
+    // enables offload: with no global install there is no key space
+    // for it to serve, and the child opens without offload.
+    if (installed === undefined || global === undefined) return undefined;
+    const s3 = this.namespaceDurableLogSegmentOffloadClients.get(prefix) ?? global;
     return {
       s3,
       keyPrefix: installed.keyPrefix,
@@ -29655,6 +29894,10 @@ export class EventBus {
     // Remember the installed client so a same-client revision is a
     // no-op (along the construction-time wiring, bus.ts:20229).
     this.durableLogOffloadClient = opts.s3;
+    // EB-619: a fresh install arms every child log with the installed
+    // client, so any per-namespace client override from before the
+    // disable is dropped rather than silently re-pinning a namespace.
+    this.namespaceDurableLogSegmentOffloadClients.clear();
     const installed = log.currentSegmentOffload() as NonNullable<
       ReturnType<DurableTopicLog['currentSegmentOffload']>
     >;

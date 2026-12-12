@@ -1503,7 +1503,30 @@ library.
   the same move and the same gates, scoped to that namespace — the root log
   and sibling namespaces keep their prefixes — audited as
   `durable_log_namespace_segment_offload_key_prefix_revised`
-  (`{ namespace, previous, current }`). Enable offload live with
+  (`{ namespace, previous, current }`). Revise one namespace's offload
+  client alone with
+  `reviseNamespaceDurableLogSegmentOffloadClient(namespace, s3 | undefined, actor?)` (EB-619):
+  the same swap and the same gates, scoped to that namespace — one
+  tenant's credentials can be rotated, its endpoint fault isolated, or
+  a dry-run rehearsal run for it alone while the root log and sibling
+  namespaces keep the bus-global client; pass `undefined` to clear the
+  override and fall back to the live global client (clearing a
+  namespace with no override, and re-installing the stored override
+  client object, are no-ops with no audit). Both clients must serve
+  the same bucket and key space — only the credentials, the endpoint,
+  or the dry-run brand may change. A stored override pins the
+  namespace against later global client swaps (the global audit's
+  `namespaces` then lists only the child logs actually fanned out
+  to), a namespace deleted and re-registered re-opens with the stored
+  client (though an override alone never enables offload), and a
+  global disable or a fresh install clears every override; audited as
+  `durable_log_namespace_segment_offload_client_revised`
+  (`{ namespace, isDryRun, oldIsDryRun }`, `null` when a client carries
+  no brand — never an endpoint or a credential), with the live brand
+  in `getNamespaceDurableLogSegmentOffloadClientIsDryRun(namespace)`
+  and the stored overrides in
+  `listNamespaceDurableLogSegmentOffloadClients()` (dry-run brands
+  only — the client itself is never returned). Enable offload live with
   `setDurableLogSegmentOffload(opts, actor?)` (EB-571): it installs the
   S3 upload channel on a bus with a durable log but no offload, so a
   running bus gains the cold-storage export without restarting; segment
