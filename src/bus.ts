@@ -27922,6 +27922,46 @@ export class EventBus {
   }
 
   /**
+   * Returns the live per-namespace durable-log segment-rotation
+   * override for one namespace (EB-620): `undefined` means no
+   * override is installed and the namespace follows the live
+   * bus-global triggers (`setDurableLogSegmentRotation`) — an unknown
+   * namespace reads the same way instead of throwing. Mirrors the
+   * triggers `reviseNamespaceDurableLogSegmentRotation` last stored
+   * for the namespace (EB-591); a full
+   * `setDurableLogSegmentRotation` clears every stored override, so
+   * the readback returns to `undefined` after a global move. The
+   * returned object is a fresh copy, so mutating it cannot move a
+   * live override.
+   */
+  getNamespaceDurableLogSegmentRotation(
+    namespace: string,
+  ): SegmentRotationOptions | undefined {
+    const override = this.namespaceDurableLogSegmentRotation.get(namespace);
+    return override === undefined ? undefined : { ...override };
+  }
+
+  /**
+   * Lists every per-namespace durable-log segment-rotation override
+   * currently installed (EB-620), in installation order — one row per
+   * namespace with an override. Namespaces without an override
+   * (following the live global triggers) are not listed. The returned
+   * rows and their trigger objects are fresh copies, so mutating them
+   * cannot move a live override.
+   */
+  listNamespaceDurableLogSegmentRotations(): Array<{
+    namespace: string;
+    triggers: SegmentRotationOptions;
+  }> {
+    return [...this.namespaceDurableLogSegmentRotation.entries()].map(
+      ([namespace, triggers]) => ({
+        namespace,
+        triggers: { ...triggers },
+      }),
+    );
+  }
+
+  /**
    * (EB-606): `reviseNamespaceDurableLogMaxAgeMs(namespace, maxAgeMs, actor?)`
    * retunes one namespace's durable-log time-based retention bound live
    * — records older than `now - maxAgeMs` (bus clock) are evicted at
@@ -28044,6 +28084,36 @@ export class EventBus {
   }
 
   /**
+   * Returns the live per-namespace durable-log age-retention override
+   * for one namespace (EB-620): `undefined` means no override is
+   * installed and the namespace follows the live bus-global value
+   * (`setDurableLogMaxAgeMs`) — an unknown namespace reads the same
+   * way instead of throwing. Mirrors the value
+   * `reviseNamespaceDurableLogMaxAgeMs` last installed for the
+   * namespace (EB-606); the override pins the namespace, so the
+   * readback keeps reporting it across later global moves until it is
+   * cleared with `undefined`.
+   */
+  getNamespaceDurableLogMaxAgeMs(namespace: string): number | undefined {
+    return this.namespaceDurableLogMaxAgeMs.get(namespace);
+  }
+
+  /**
+   * Lists every per-namespace durable-log age-retention override
+   * currently installed (EB-620), in installation order — one row per
+   * namespace with an override. Namespaces without an override
+   * (following the live global value) are not listed. The returned
+   * rows are fresh objects, so mutating them cannot move a live
+   * override.
+   */
+  listNamespaceDurableLogMaxAgeMs(): Array<{ namespace: string; maxAgeMs: number }> {
+    return [...this.namespaceDurableLogMaxAgeMs.entries()].map(([namespace, maxAgeMs]) => ({
+      namespace,
+      maxAgeMs,
+    }));
+  }
+
+  /**
    * Changes one namespace's durable-log publish-dedup journal bound at
    * runtime (EB-609): `reviseNamespaceDurableLogPublishDedupMaxEntries(namespace, maxEntries, actor?)`
    * retunes the bound that namespace's child log carries for the
@@ -28161,6 +28231,42 @@ export class EventBus {
         oldPublishDedupMaxEntries,
       },
     });
+  }
+
+  /**
+   * Returns the live per-namespace durable-log publish-dedup journal
+   * override for one namespace (EB-620): `undefined` means no
+   * override is installed and the namespace follows the live
+   * bus-global value (`setDurableLogPublishDedupMaxEntries`) — an
+   * unknown namespace reads the same way instead of throwing.
+   * Mirrors the value
+   * `reviseNamespaceDurableLogPublishDedupMaxEntries` last installed
+   * for the namespace (EB-609); the override pins the namespace, so
+   * the readback keeps reporting it across later global moves until
+   * it is re-revised.
+   */
+  getNamespaceDurableLogPublishDedupMaxEntries(namespace: string): number | undefined {
+    return this.namespaceDurableLogPublishDedupMaxEntries.get(namespace);
+  }
+
+  /**
+   * Lists every per-namespace durable-log publish-dedup journal
+   * override currently installed (EB-620), in installation order —
+   * one row per namespace with an override. Namespaces without an
+   * override (following the live global value) are not listed. The
+   * returned rows are fresh objects, so mutating them cannot move a
+   * live override.
+   */
+  listNamespaceDurableLogPublishDedupMaxEntries(): Array<{
+    namespace: string;
+    publishDedupMaxEntries: number;
+  }> {
+    return [...this.namespaceDurableLogPublishDedupMaxEntries.entries()].map(
+      ([namespace, publishDedupMaxEntries]) => ({
+        namespace,
+        publishDedupMaxEntries,
+      }),
+    );
   }
 
   /**

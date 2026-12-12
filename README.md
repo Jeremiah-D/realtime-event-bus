@@ -975,7 +975,10 @@ library.
   deleted and re-registered re-opens with its stored bound. The change is
   recorded as `durable_log_namespace_max_age_revised` with
   `{ namespace, previous, current }` (the first revision of a namespace reports
-  the live global value as its previous bound). Revisions
+  the live global value as its previous bound);
+  `getNamespaceDurableLogMaxAgeMs(namespace)` /
+  `listNamespaceDurableLogMaxAgeMs()` observe the live overrides (EB-620).
+  Revisions
   are live-only — a restart clears every per-topic override, while
   already-evicted history stays evicted. Retune the
   per-topic entry budget live with
@@ -1047,7 +1050,10 @@ library.
   `durable_log_namespace_publish_dedup_max_entries_revised` with
   `{ namespace, publishDedupMaxEntries, oldPublishDedupMaxEntries }` (the
   first revision of a namespace reports the live global value as its
-  previous bound); an identical revision is a no-op with no audit. Retune one
+  previous bound); an identical revision is a no-op with no audit;
+  `getNamespaceDurableLogPublishDedupMaxEntries(namespace)` /
+  `listNamespaceDurableLogPublishDedupMaxEntries()` observe the live
+  overrides (EB-620). Retune one
   topic's publish-dedup journal bound live with
   `setTopicDurableLogPublishDedupMaxEntries(topic, maxEntries, actor?)`
   (EB-612): the shared root journal trims that topic's claims under its own
@@ -1089,7 +1095,10 @@ library.
   re-registered re-opens with its stored triggers, while a full
   `setDurableLogSegmentRotation` clears every stored override. A child
   log without rotation configured refuses — enable rotation first with
-  `setDurableLogSegmentRotation` (EB-566). Retune one topic's triggers
+  `setDurableLogSegmentRotation` (EB-566);
+  `getNamespaceDurableLogSegmentRotation(namespace)` /
+  `listNamespaceDurableLogSegmentRotations()` observe the live overrides
+  (EB-620). Retune one topic's triggers
   alone with `setTopicDurableLogSegmentRotation(topic, patch, actor?)`
   (EB-615): a partial revision merged over the triggers in force for the
   topic (its override, else the live global triggers) — passing a field
