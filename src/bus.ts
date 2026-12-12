@@ -30399,6 +30399,88 @@ export class EventBus {
   }
 
   /**
+   * Triggers a durable-log S3 offload pass on demand for one topic
+   * alone (EB-623), the topic twin of `triggerDurableLogOffload`
+   * (EB-570), `triggerNamespaceDurableLogOffload` (EB-581), and
+   * `triggerAllNamespacesDurableLogOffload` (EB-583) — the last
+   * granularity the rotation/compaction/archive triggers already
+   * had and offload lacked: it runs the topic's own log's
+   * `offloadNow(topic)` synchronously and returns what the pass did
+   * — `{ uploaded, failed, keys }` — so an operator who just
+   * repaired one topic's independent offload channel
+   * (`setTopicDurableLogSegmentOffload`, EB-618) can retry that
+   * topic's sealed segments at once instead of re-walking the whole
+   * log or namespace, dragging sibling topics (and a still-broken
+   * sibling endpoint) through the pass with it.
+   *
+   * Only that topic's archived segments move: sibling topics on the
+   * same log keep their pending segments and their local copies
+   * (the local trim is scoped to the topic too), and the root log
+   * and namespace child logs the topic does not belong to are
+   * untouched. A namespaced topic (`<prefix>/…`) offloads from its
+   * namespace's child log — or from the root log when the namespace
+   * was registered before the durable log was enabled and its
+   * topics fell back there (`durableLogForTopic` `?? root`) — under
+   * whichever channel is in force for the topic: its EB-618
+   * override (own client, key prefix, manifest) when one is
+   * installed, else the log-global channel. The trigger is recorded
+   * in the subscription audit log as
+   * `durable_log_topic_offload_triggered` (with
+   * `{ topic, uploaded, failed }` in `detail` — the keys are never
+   * recorded, since a key names a remote object). The pass itself
+   * is unchanged: segments the remote manifest already knows are
+   * not re-pushed, a dry-run client only rehearses (keys are
+   * returned, no upload, no manifest write, no local trim), and
+   * per-segment failures are counted in `failed` and retried on the
+   * next trigger — the trigger never throws for a remote failure.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed
+   * with `durableLogDir` nor enabled live via `setDurableLog`
+   * (EB-567) — has nothing to offload and throws `RangeError`, as
+   * does an empty topic. A topic with no archived segment, a topic
+   * whose offload channel is disabled (EB-618 `null`), or a bus
+   * constructed without `durableLogSegmentOffload` does not throw:
+   * there is nothing to push, so the pass is a zero result
+   * (`{ uploaded: 0, failed: 0, keys: [] }`, the `offloadNow` empty
+   * form) and still audits — a trigger on such a topic is a
+   * harmless no-op, not an error.
+   *
+   * Orthogonal to EB-570/581/583 (those trigger the root, one
+   * namespace, and every namespace — this triggers one topic), to
+   * EB-618 (that installs the topic's own channel — this walks
+   * whichever channel is live for the topic), to EB-399 (that swaps
+   * the offload client — this walks whichever client is live), and
+   * to EB-572/573/574 (those seal, compact, and archive one topic's
+   * segments — this uploads the archived ones).
+   *
+   * Throws `RangeError` for a bad actor, for an empty topic, or
+   * when the bus has no durable log (neither constructed with
+   * `durableLogDir` nor enabled live via `setDurableLog`, EB-567).
+   */
+  triggerTopicDurableLogOffload(
+    topic: string,
+    actor = 'system',
+  ): { uploaded: number; failed: number; keys: string[] } {
+    assertValidActor(actor, 'triggerTopicDurableLogOffload');
+    if (typeof topic !== 'string' || topic.length === 0) {
+      throw new RangeError('topic must be a non-empty string');
+    }
+    const log = this.durableLogForTopic(topic);
+    if (log === undefined) {
+      throw new RangeError(
+        'triggerTopicDurableLogOffload requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    const result = log.offloadNow(topic);
+    this.auditSubscription({
+      action: 'durable_log_topic_offload_triggered',
+      actor,
+      detail: { topic, uploaded: result.uploaded, failed: result.failed },
+    });
+    return result;
+  }
+
+  /**
    * Triggers a durable-log segment rotation on demand (EB-572):
    * `triggerDurableLogSegmentRotation(topic?, actor?)` seals the live
    * segment of one topic — or of every topic with live records when no

@@ -1596,7 +1596,18 @@ library.
   (`{ uploaded, failed, namespaces }` — the namespaces carry only
   prefixes and counts, the keys are never recorded); a namespace
   registered before the durable log was enabled has no child log and
-  is skipped, its topics falling back to the root log.
+  is skipped, its topics falling back to the root log. Push one
+  topic's sealed segments alone with
+  `triggerTopicDurableLogOffload(topic, actor?)` (EB-623): only that
+  topic's archived segments move — sibling topics keep their pending
+  segments and local copies — under the topic's own EB-618 channel
+  when one is installed, else the log-global channel, so a repaired
+  per-topic channel can be retried without re-walking the whole log;
+  audited as `durable_log_topic_offload_triggered`
+  (`{ topic, uploaded, failed }` — the keys are never recorded), an
+  empty topic or a bus with no durable log refuses with `RangeError`,
+  and a topic with nothing archived (or offload disabled for it)
+  returns the zero result and still audits.
   Flip keyed compaction live
   with `setDurableLogKeyCompaction(enabled, actor?)` (EB-364): enabling switches the read view to
   latest-per-key at once (superseded records stop replaying even before the file is rewritten) and

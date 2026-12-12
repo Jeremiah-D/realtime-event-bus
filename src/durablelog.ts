@@ -4870,8 +4870,17 @@ export class DurableTopicLog {
    * captures the resolved offload options — including the key prefix —
    * at entry (EB-582), so a key-prefix revision landing mid-pass
    * cannot redirect the keys this pass already computed.
+   *
+   * EB-623: with `topic` given, only that topic's archived segments
+   * enter the pass — sibling topics' pending segments, their groups,
+   * and their local copies are untouched (the local trim is scoped
+   * to the topic too), so one topic whose channel was just repaired
+   * (EB-618) can be retried at once without re-walking the whole
+   * log. A topic with no archived segment, or with offload disabled
+   * for it, is the zero result — no manifest is even loaded. With no
+   * argument the pass is the whole log, unchanged.
    */
-  offloadNow(): { uploaded: number; failed: number; keys: string[] } {
+  offloadNow(topic?: string): { uploaded: number; failed: number; keys: string[] } {
     const result = { uploaded: 0, failed: 0, keys: [] as string[] };
     // EB-618: one pass per effective offload config — a topic with its
     // own override uploads under its own key space (own client,
@@ -4881,6 +4890,8 @@ export class DurableTopicLog {
     // space merge into it instead of clobbering each other.
     const groups = new Map<ResolvedSegmentOffload, ArchiveEntry[]>();
     for (const entry of this.archives) {
+      // EB-623: a topic-scoped pass admits only that topic's entries.
+      if (topic !== undefined && entry.topic !== topic) continue;
       const offload = this.effectiveSegmentOffload(entry.topic);
       if (offload === undefined) continue;
       const list = groups.get(offload);
@@ -4888,7 +4899,7 @@ export class DurableTopicLog {
       else list.push(entry);
     }
     for (const [offload, entries] of groups) {
-      this.offloadEntries(offload, entries, result);
+      this.offloadEntries(offload, entries, result, topic);
     }
     return result;
   }
@@ -4910,6 +4921,7 @@ export class DurableTopicLog {
     offload: ResolvedSegmentOffload,
     entries: ArchiveEntry[],
     result: { uploaded: number; failed: number; keys: string[] },
+    onlyTopic?: string,
   ): void {
     const dryRun = offload.s3.isDryRun === true;
     let manifest: Map<string, RemoteOffloadManifestEntry>;
@@ -4986,7 +4998,10 @@ export class DurableTopicLog {
         result.failed += 1;
       }
     }
-    if (!dryRun) this.trimLocalSegments(manifest);
+    // EB-623: a topic-scoped pass trims only that topic's local
+    // copies — a sibling already in the manifest keeps its local
+    // segments until its own pass runs.
+    if (!dryRun) this.trimLocalSegments(manifest, onlyTopic);
   }
 
   /**
@@ -4997,8 +5012,12 @@ export class DurableTopicLog {
    * confirms as remote; the archive-index and chain-manifest lines stay
    * — the segment remains known and replayable from the remote.
    */
-  private trimLocalSegments(manifest: Map<string, RemoteOffloadManifestEntry>): void {
+  private trimLocalSegments(
+    manifest: Map<string, RemoteOffloadManifestEntry>,
+    onlyTopic?: string,
+  ): void {
     for (const [topic, segments] of this.archivesByTopic) {
+      if (onlyTopic !== undefined && topic !== onlyTopic) continue;
       // EB-613: a topic with its own override trims under the override,
       // otherwise under the live global count — the offload pass's
       // per-topic trimming point.
