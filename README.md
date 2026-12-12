@@ -8005,6 +8005,13 @@ Checks, in order:
   (defense-in-depth; EB-44 already prevents cycles at registration).
 - `namespaces` — warns on registered-but-unused namespaces (no
   topics, subscribers, or published traffic).
+- `tenant-quotas` — namespace tenant quotas (EB-162) at their soft
+  threshold or hard message/byte limit warn (publishes are about to be,
+  or already are, shed); graded on current-window usage only.
+- `circuit-breakers` — a publish circuit breaker (EB-116) that is
+  `open` fails (publishes are being fast-fail refused right now);
+  `half-open` warns (the gate is probing the downstream); graded on
+  the live state only, never the cumulative trip counter.
 - `durable-log` — corrupt segments/archives isolated by checksum
   (EB-94 sidecar) fail; malformed lines skipped during recovery warn.
 - `partition-coverage` — partitioned consumer groups (EB-90) with

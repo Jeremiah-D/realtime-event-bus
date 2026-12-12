@@ -41,7 +41,7 @@ test('healthy bus: all checks pass, status healthy', () => {
   const bus = new EventBus();
   const report = bus.exportBusHealth();
   assert.equal(report.status, 'healthy');
-  assert.equal(report.checks.length, 9);
+  assert.equal(report.checks.length, 10);
   const names = report.checks.map((c) => c.name);
   assert.deepEqual(names, [
     'slow-subscribers',
@@ -51,6 +51,7 @@ test('healthy bus: all checks pass, status healthy', () => {
     'topic-aliases',
     'namespaces',
     'tenant-quotas',
+    'circuit-breakers',
     'durable-log',
     'partition-coverage',
   ]);

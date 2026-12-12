@@ -118,6 +118,12 @@ export interface DoctorInput {
    * treated exactly like "no quotas configured".
    */
   namespaceQuotas?: BusStats['namespaceQuotas'];
+  /**
+   * Live per-topic publish circuit breakers (EB-116), in registration
+   * order. Absent on snapshots taken before EB-622 wired it through —
+   * treated exactly like "no breakers configured".
+   */
+  circuitBreakers?: BusStats['circuitBreakers'];
   durableLog?: BusStats['durableLog'];
 }
 
@@ -419,6 +425,54 @@ function checkTenantQuotas(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkCircuitBreakers(input: DoctorInput): HealthCheck {
+  const breakers = input.circuitBreakers ?? [];
+  if (breakers.length === 0) {
+    return {
+      name: 'circuit-breakers',
+      status: 'pass',
+      detail: 'no publish circuit breakers configured',
+      suggestion: 'none',
+    };
+  }
+  // EB-622: grade on the live gate state only. The cumulative trip
+  // counter (`circuitBreakerTrips`) is never the criterion — a breaker
+  // that tripped last week and closed again must not fail forever.
+  // Open means publishes are being fast-fail refused right now (fail);
+  // half-open means the gate is probing a possibly-still-sick downstream
+  // (warn). No new threshold is introduced.
+  const open = breakers.filter((b) => b.state === 'open');
+  const halfOpen = breakers.filter((b) => b.state === 'half-open');
+  if (open.length === 0 && halfOpen.length === 0) {
+    return {
+      name: 'circuit-breakers',
+      status: 'pass',
+      detail: `${breakers.length} publish circuit breaker(s), all closed`,
+      suggestion: 'none',
+    };
+  }
+  const describe = (b: (typeof breakers)[number]): string =>
+    `topic "${b.topic}": state ${b.state}, ${b.rejectedMessages} rejected message(s)`;
+  const parts: string[] = [];
+  if (open.length > 0) {
+    parts.push(
+      `${open.length} publish circuit breaker(s) open (publishes are being fast-fail refused): ${open.map(describe).join('; ')}`,
+    );
+  }
+  if (halfOpen.length > 0) {
+    parts.push(
+      `${halfOpen.length} publish circuit breaker(s) half-open (probing the downstream): ${halfOpen.map(describe).join('; ')}`,
+    );
+  }
+  return {
+    name: 'circuit-breakers',
+    status: open.length > 0 ? 'fail' : 'warn',
+    detail: parts.join('; '),
+    suggestion:
+      'check the downstream subscribers of the listed topic(s) for the fault that tripped the breaker; retune thresholds with revisePublishCircuitBreaker only once the downstream is healthy, and compare getStats().circuitBreakers',
+  };
+}
+
 function checkDurableLog(input: DoctorInput): HealthCheck {
   const log = input.durableLog;
   if (log === undefined) {
@@ -534,6 +588,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkTopicAliases(input),
     checkNamespaces(input),
     checkTenantQuotas(input),
+    checkCircuitBreakers(input),
     checkDurableLog(input),
     checkPartitionCoverage(input),
   ];
