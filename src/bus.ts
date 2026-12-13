@@ -31284,6 +31284,133 @@ export class EventBus {
   }
 
   /**
+   * Triggers a durable-log archive pass on demand for the whole log
+   * at once (EB-630): `triggerAllDurableLogArchive(topic?, actor?)`
+   * gzips and indexes every pending segment (`*.jsonl.tmp`) — or
+   * only one topic's — on the root log first, then on each namespace
+   * child log in registration order, so an operator can confirm
+   * every tenant's sealed segments are archived (gzip + sidecar +
+   * index + chain manifest) inside one maintenance window instead of
+   * calling the root trigger (EB-574) and then the namespace trigger
+   * (EB-576) once per namespace and summing the results by hand.
+   * Each pass runs that log's archive loop directly: the same
+   * `archiveOne` per segment, the same crash-safe ordering — and it
+   * never offloads, so the remote push stays with the offload
+   * triggers (EB-570/624). This closes the middle step of the
+   * rotate → archive → offload chain for the whole log: after
+   * `triggerAllDurableLogSegmentRotation` (EB-627) seals every log,
+   * this trigger archives every log, and the EB-624 trigger then
+   * uploads — the whole chain runs synchronously with no timer
+   * wait. It returns what the passes did —
+   * `{ archived, root, namespaces }` — where `archived` is the union
+   * of the archived segment paths, root first, `root` is the root
+   * log's `{ archived }`, and `namespaces` is one
+   * `{ namespace, archived }` entry per namespace that has a child
+   * log.
+   *
+   * A namespace registered before the durable log was enabled has
+   * no child log and is skipped, not refused — its topics fell back
+   * to the root log (`durableLogForTopic` `?? root`), which this
+   * trigger's root pass already covers, so nothing is archived
+   * twice and nothing is missed (along EB-624/627/629); it gets no
+   * `namespaces` entry. This differs from the single-namespace
+   * trigger (EB-576), which refuses such a namespace because it has
+   * no root pass to fall back on. A child log with no segment
+   * rotation configured is likewise skipped rather than aborting
+   * the whole pass — one tenant's unconfigured log must not leave
+   * every other tenant's segments pending — and its entry carries
+   * `skipped: true` with an empty `archived` list so the operator
+   * can see which tenant was left unarchived (along EB-627). The
+   * trigger is recorded once in the subscription audit log as
+   * `durable_log_all_archive_triggered` (with
+   * `{ archived, root, namespaces }` in `detail` — only the counts
+   * of archived segments overall and per log, plus the skipped
+   * markers; never segment names or seqs, the paths are returned to
+   * the caller only). An unknown topic is silently skipped on every
+   * log (it archives nothing), and a second trigger right after the
+   * first reports empty lists everywhere.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed
+   * with `durableLogDir` nor enabled live via `setDurableLog`
+   * (EB-567) — has nothing to archive and throws `RangeError`, as
+   * does a root log constructed without
+   * `durableLogSegmentRotation`: without rotation on the root no
+   * segment is ever sealed there, so there is never a pending
+   * segment to archive — enable rotation live with
+   * `setDurableLogSegmentRotation` (EB-566) first, which fans out
+   * to the child logs. The trigger never throws for a failed
+   * archive — the segment stays pending and the next trigger or
+   * background pass retries it — but the caller pays the gzip cost
+   * synchronously: on large segments that is observable, and only
+   * the triggering call waits, never the publish path.
+   *
+   * Orthogonal to EB-574/576 (those archive the root and one
+   * namespace — this archives the root and every namespace
+   * together), to EB-627 (that seals the live segments — this
+   * archives the sealed segments), to EB-624 (that triggers the
+   * offload passes — this archives what the passes then upload),
+   * and to EB-629 (that compacts the live files — this archives
+   * the sealed segments the compaction leaves alone).
+   *
+   * Throws `RangeError` for a bad actor, for an empty or non-string
+   * topic, when the bus has no durable log (neither constructed
+   * with `durableLogDir` nor enabled live via `setDurableLog`,
+   * EB-567), or when the root log has no segment rotation
+   * configured.
+   */
+  triggerAllDurableLogArchive(
+    topic?: string,
+    actor = 'system',
+  ): {
+    archived: string[];
+    root: { archived: string[] };
+    namespaces: { namespace: string; archived: string[]; skipped?: true }[];
+  } {
+    assertValidActor(actor, 'triggerAllDurableLogArchive');
+    if (topic !== undefined && (typeof topic !== 'string' || topic.length === 0)) {
+      throw new RangeError('topic must be a non-empty string');
+    }
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'triggerAllDurableLogArchive requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (log.currentSegmentRotation() === undefined) {
+      throw new RangeError(
+        'triggerAllDurableLogArchive requires EventBusOptions.durableLogSegmentRotation to be set: enable rotation live with setDurableLogSegmentRotation',
+      );
+    }
+    const rootArchived = log.archivePendingSegmentsNow(topic);
+    const root = { archived: rootArchived };
+    const namespaces: { namespace: string; archived: string[]; skipped?: true }[] = [];
+    const archived: string[] = [...rootArchived];
+    for (const [prefix, child] of this.namespaceLogs) {
+      if (child.currentSegmentRotation() === undefined) {
+        namespaces.push({ namespace: prefix, archived: [], skipped: true });
+        continue;
+      }
+      const childArchived = child.archivePendingSegmentsNow(topic);
+      namespaces.push({ namespace: prefix, archived: childArchived });
+      archived.push(...childArchived);
+    }
+    this.auditSubscription({
+      action: 'durable_log_all_archive_triggered',
+      actor,
+      detail: {
+        archived: archived.length,
+        root: { archived: rootArchived.length },
+        namespaces: namespaces.map((entry) =>
+          entry.skipped === true
+            ? { namespace: entry.namespace, archived: 0, skipped: true }
+            : { namespace: entry.namespace, archived: entry.archived.length },
+        ),
+      },
+    });
+    return { archived, root, namespaces };
+  }
+
+  /**
    * Flips the durable log's keyed compaction live (EB-364):
    * `setDurableLogKeyCompaction(enabled, actor?)` switches the log
    * between Kafka-style latest-per-key retention and full-history
