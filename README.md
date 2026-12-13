@@ -1319,7 +1319,16 @@ library.
   their own chains and are not in the root report — verify one
   namespace's chain with
   `EventBus.verifyNamespaceDurableLogSegmentChain(namespace)` (EB-578) —
-  and a bus without a durable log reports an empty chain. A damaged segment is still isolated
+  or verify the whole log at once with
+  `EventBus.verifyAllDurableLogSegmentChain()` (EB-628), which returns
+  `{ok, segments, root, namespaces}`: the root report plus one
+  `{namespace, ok, segments, issues}` row per namespace child log in
+  registration order, `ok` the AND over every row and `segments` their
+  sum, issues kept on the row of the log that produced them; a namespace
+  registered before the durable log was enabled has no child log and is
+  skipped (its topics fell back to the root log, which the root row
+  covers) rather than refused as in the single-namespace verify — and a
+  bus without a durable log reports an empty chain. A damaged segment is still isolated
   in-process per the EB-94 convention (skipped, counted, audited);
   offline, the chain keeps naming its original digest, so verify reports
   the tamper instead of silently dropping the link. Rotation and
