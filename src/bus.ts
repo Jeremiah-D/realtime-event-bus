@@ -73954,6 +73954,46 @@ export class EventBus {
   }
 
   /**
+   * Verifies one topic's archived-segment hash chain (EB-626), the
+   * topic twin of `verifyDurableLogSegmentChain` (EB-569) and
+   * `verifyNamespaceDurableLogSegmentChain` (EB-578): the same five
+   * issue kinds — `link` / `hash` / `missing` / `rogue` /
+   * `unreadable` — read from the in-memory chain view of the log that
+   * owns the topic, scoped to that topic alone, so a suspected
+   * single-topic corruption can be checked without re-reading every
+   * sibling segment's bytes and without sibling issues mixed into the
+   * report. The chain is already organised per topic, so scoping
+   * never weakens a check: linkage, digests, the tail, and the rogue
+   * scan are per-topic by construction, and `segments` counts only
+   * the topic's sealed segments. The live (unsealed) segment is not
+   * chained and is never counted. Read-only and unaudited, like
+   * `verifyPublishAuditChain` — this reports damage, it never repairs
+   * the chain.
+   *
+   * Routing follows `durableLogForTopic` (along EB-623): a namespaced
+   * topic (`<prefix>/…`) verifies against its namespace's child log —
+   * or against the root log when the namespace was registered before
+   * the durable log was enabled and its topics fell back there
+   * (`durableLogForTopic` `?? root`) — and every other topic verifies
+   * against the root log.
+   *
+   * Returns `{ ok: true, segments: 0, issues: [] }` when the bus has
+   * no durable log, and likewise for a topic with no sealed segments
+   * — there is nothing to verify. Throws `RangeError` for an empty
+   * topic.
+   */
+  verifyTopicDurableLogSegmentChain(topic: string): SegmentChainReport {
+    if (typeof topic !== 'string' || topic.length === 0) {
+      throw new RangeError('topic must be a non-empty string');
+    }
+    const log = this.durableLogForTopic(topic);
+    if (log === undefined) {
+      return { ok: true, segments: 0, issues: [] };
+    }
+    return log.verifySegmentChainLive(topic);
+  }
+
+  /**
    * Queries the trace span archive journal (EB-167): the bounded
    * in-memory read view of every sampled delivery-pipeline trace span
    * (`{ v, traceId, spanId, parentId?, name, at, durationMs, attrs }`),

@@ -7426,13 +7426,29 @@ export class DurableTopicLog {
    * missing line (EB-118). Read-only: no manifest writes, no healing,
    * no audit. Cost is the same as the offline entry — O(segments) plus
    * one full byte read per archived segment.
+   *
+   * EB-626: the optional `topic` filter scopes the whole report to one
+   * topic — chain entries, the tail check, and the rogue scan only look
+   * at that topic, and `segments` counts only its sealed segments — so
+   * a suspected single-topic corruption can be checked without
+   * re-reading every sibling segment's bytes and without sibling
+   * issues mixed into the report. The chain is already organised per
+   * topic (`chainTails` is keyed by topic), so filtering never weakens
+   * a check: linkage, digests, and the tail are per-topic by
+   * construction. No argument keeps the whole-log behaviour unchanged.
+   * Call `EventBus.verifyTopicDurableLogSegmentChain(topic)` (EB-626)
+   * to verify one topic through the bus, routed to the log that owns
+   * it.
    */
-  verifySegmentChainLive(): SegmentChainReport {
+  verifySegmentChainLive(topic?: string): SegmentChainReport {
     const issues: SegmentChainIssue[] = [];
     const expectedPrev = new Map<string, string>();
     const lastByTopic = new Map<string, SegmentChainEntry>();
     const knownPaths = new Set<string>();
+    let segments = 0;
     for (const entry of this.chainEntries) {
+      if (topic !== undefined && entry.topic !== topic) continue;
+      segments += 1;
       const want = expectedPrev.get(entry.topic) ?? SEGMENT_CHAIN_GENESIS_PREV;
       if (entry.prevHash !== want) {
         issues.push({
@@ -7492,11 +7508,12 @@ export class DurableTopicLog {
     // both together (append, heal, purge, rename), so a disagreement
     // means the in-memory chain view and the writer disagree — which no
     // per-entry check can see.
-    for (const [topic, tail] of this.chainTails) {
-      const last = lastByTopic.get(topic);
+    for (const [tailTopic, tail] of this.chainTails) {
+      if (topic !== undefined && tailTopic !== topic) continue;
+      const last = lastByTopic.get(tailTopic);
       if (last === undefined || last.sha256 !== tail) {
         issues.push({
-          topic,
+          topic: tailTopic,
           segmentId: last?.segmentId ?? '',
           path: last?.path ?? CHAIN_MANIFEST_NAME,
           kind: 'link',
@@ -7519,6 +7536,7 @@ export class DurableTopicLog {
       if (name.startsWith(NAMESPACE_LOG_KEY_PREFIX)) continue;
       const parsed = parseSegmentFileName(name);
       if (parsed == null) continue;
+      if (topic !== undefined && parsed.topic !== topic) continue;
       if (!knownPaths.has(name)) {
         issues.push({
           topic: parsed.topic,
@@ -7529,7 +7547,7 @@ export class DurableTopicLog {
         });
       }
     }
-    return { ok: issues.length === 0, segments: this.chainEntries.length, issues };
+    return { ok: issues.length === 0, segments, issues };
   }
 }
 
