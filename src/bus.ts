@@ -81585,6 +81585,7 @@ export class EventBus {
       namespaces: stats.namespaces,
       namespaceQuotas: stats.namespaceQuotas,
       circuitBreakers: stats.circuitBreakers,
+      pausedTopics: stats.pausedTopics,
       durableLog: stats.durableLog,
     };
   }

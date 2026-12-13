@@ -124,6 +124,12 @@ export interface DoctorInput {
    * treated exactly like "no breakers configured".
    */
   circuitBreakers?: BusStats['circuitBreakers'];
+  /**
+   * Active topic-pause rules (EB-88), in registration order. Absent on
+   * snapshots taken before EB-625 wired it through — treated exactly
+   * like "no topics paused".
+   */
+  pausedTopics?: BusStats['pausedTopics'];
   durableLog?: BusStats['durableLog'];
 }
 
@@ -473,6 +479,55 @@ function checkCircuitBreakers(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkPausedTopics(input: DoctorInput): HealthCheck {
+  const paused = input.pausedTopics ?? [];
+  if (paused.length === 0) {
+    return {
+      name: 'paused-topics',
+      status: 'pass',
+      detail: 'no topics paused',
+      suggestion: 'none',
+    };
+  }
+  // EB-625: grade on the live pause rules only. A shed-mode pause
+  // refuses publishes right now (and burns a sequence number per
+  // refusal), so it fails like an open circuit breaker. A queue-mode
+  // pause holds publishes for the resume — degraded, not refused —
+  // so it warns, unless its EB-401 buffer bound is reached, at which
+  // point further publishes shed exactly like shed mode and it fails.
+  // No new threshold: the bound compared against is the rule's own.
+  const shedding = paused.filter(
+    (p) =>
+      p.mode === 'shed' ||
+      (p.maxBuffered !== undefined && p.bufferedMessages >= p.maxBuffered),
+  );
+  const describe = (p: (typeof paused)[number]): string =>
+    p.mode === 'shed'
+      ? `topic "${p.topicPattern}": mode shed (publishes are being rejected)`
+      : `topic "${p.topicPattern}": mode queue, ${p.bufferedMessages}${
+          p.maxBuffered === undefined ? '' : `/${p.maxBuffered}`
+        } buffered message(s)${p.maxBuffered !== undefined && p.bufferedMessages >= p.maxBuffered ? ' — buffer bound reached, further publishes are being shed' : ''}`;
+  const parts: string[] = [];
+  if (shedding.length > 0) {
+    parts.push(
+      `${shedding.length} paused topic(s) shedding publishes: ${shedding.map(describe).join('; ')}`,
+    );
+  }
+  const holding = paused.filter((p) => !shedding.includes(p));
+  if (holding.length > 0) {
+    parts.push(
+      `${holding.length} paused topic(s) holding publishes for resume: ${holding.map(describe).join('; ')}`,
+    );
+  }
+  return {
+    name: 'paused-topics',
+    status: shedding.length > 0 ? 'fail' : 'warn',
+    detail: parts.join('; '),
+    suggestion:
+      'if the pause is no longer intended, resumeTopic the listed pattern(s); if it is, compare getStats().pausedTopics and watch bufferedMessages against maxBuffered',
+  };
+}
+
 function checkDurableLog(input: DoctorInput): HealthCheck {
   const log = input.durableLog;
   if (log === undefined) {
@@ -589,6 +644,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkNamespaces(input),
     checkTenantQuotas(input),
     checkCircuitBreakers(input),
+    checkPausedTopics(input),
     checkDurableLog(input),
     checkPartitionCoverage(input),
   ];
