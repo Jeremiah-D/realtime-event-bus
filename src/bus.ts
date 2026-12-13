@@ -30726,6 +30726,121 @@ export class EventBus {
   }
 
   /**
+   * Triggers a durable-log segment rotation on demand for the whole
+   * log at once (EB-627): the root log first, then every namespace's
+   * child log in registration order — the one-call combination of
+   * `triggerDurableLogSegmentRotation` (EB-572) and
+   * `triggerNamespaceDurableLogSegmentRotation` (EB-575), which
+   * between them left a maintenance-window seal as one root call
+   * plus one call (and one audit entry) per namespace to reconcile
+   * by hand, while offload already had its all-log trigger
+   * (EB-624). With no topic it seals the live segment of every
+   * topic with live records on every log; with a topic it seals
+   * only that topic wherever it lives — a namespaced topic matches
+   * its namespace's child log (or the root log when the namespace
+   * fell back there), a root topic matches the root log, and every
+   * other log silently seals nothing for it. It returns what the
+   * passes did — `{ rotated, root, namespaces }` — where `rotated`
+   * is the union of the sealed topics, root first, `root` is the
+   * root log's `{ rotated }`, and `namespaces` is one
+   * `{ namespace, rotated }` entry per namespace that has a child
+   * log. Each seal is the same O(1) rename the single-log triggers
+   * run, with the same background archive pass gzipping and
+   * indexing it, so the trigger itself never blocks publishing.
+   *
+   * A namespace registered before the durable log was enabled has
+   * no child log and is skipped, not refused — its topics fell back
+   * to the root log (`durableLogForTopic` `?? root`), which this
+   * trigger's root pass already covers, so nothing is sealed twice
+   * and nothing is missed (along EB-624); it gets no `namespaces`
+   * entry. A child log with no segment rotation configured is
+   * likewise skipped rather than aborting the whole seal — one
+   * tenant's unconfigured log must not leave every other tenant's
+   * segments open — and its entry carries `skipped: true` with an
+   * empty `rotated` list so the operator can see which tenant was
+   * left unsealed. The trigger is recorded once in the subscription
+   * audit log as `durable_log_all_segment_rotation_triggered` (with
+   * `{ topics, root, namespaces }` in `detail` — the sealed topics
+   * overall and per log, plus the skipped markers; never segment
+   * names or seqs). An empty or unknown topic is silently skipped
+   * on every log, and a second trigger right after the first
+   * reports empty lists everywhere.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed
+   * with `durableLogDir` nor enabled live via `setDurableLog`
+   * (EB-567) — has nothing to rotate and throws `RangeError`, as
+   * does a root log constructed without `durableLogSegmentRotation`:
+   * without rotation on the root the segment identity is never
+   * maintained, so a manual seal would stamp a bogus range — enable
+   * rotation live with `setDurableLogSegmentRotation` (EB-566)
+   * first, which fans out to the child logs. The trigger never
+   * throws for a failed rename — the segment stays live and the
+   * next append retries.
+   *
+   * Orthogonal to EB-572/575 (those seal the root and one namespace
+   * — this seals the root and every namespace together), to EB-624
+   * (that triggers the offload passes — this seals the segments the
+   * passes then upload), and to EB-566 (that enables rotation live
+   * — this requires it on the root).
+   *
+   * Throws `RangeError` for a bad actor, for an empty topic, when
+   * the bus has no durable log (neither constructed with
+   * `durableLogDir` nor enabled live via `setDurableLog`, EB-567),
+   * or when the root log has no segment rotation configured.
+   */
+  triggerAllDurableLogSegmentRotation(
+    topic?: string,
+    actor = 'system',
+  ): {
+    rotated: string[];
+    root: { rotated: string[] };
+    namespaces: { namespace: string; rotated: string[]; skipped?: true }[];
+  } {
+    assertValidActor(actor, 'triggerAllDurableLogSegmentRotation');
+    if (topic !== undefined && (typeof topic !== 'string' || topic.length === 0)) {
+      throw new RangeError('topic must be a non-empty string');
+    }
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'triggerAllDurableLogSegmentRotation requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    if (log.currentSegmentRotation() === undefined) {
+      throw new RangeError(
+        'triggerAllDurableLogSegmentRotation requires EventBusOptions.durableLogSegmentRotation to be set: enable rotation live with setDurableLogSegmentRotation',
+      );
+    }
+    const rootRotated = log.rotateSegmentsNow(topic);
+    const root = { rotated: rootRotated };
+    const namespaces: { namespace: string; rotated: string[]; skipped?: true }[] = [];
+    const rotated: string[] = [...rootRotated];
+    for (const [prefix, child] of this.namespaceLogs) {
+      if (child.currentSegmentRotation() === undefined) {
+        namespaces.push({ namespace: prefix, rotated: [], skipped: true });
+        continue;
+      }
+      const childRotated = child.rotateSegmentsNow(topic);
+      namespaces.push({ namespace: prefix, rotated: childRotated });
+      rotated.push(...childRotated);
+    }
+    this.auditSubscription({
+      action: 'durable_log_all_segment_rotation_triggered',
+      actor,
+      detail: {
+        topics: [...rotated],
+        root: { topics: [...rootRotated] },
+        namespaces: namespaces.map((entry) =>
+          entry.skipped === true
+            ? { namespace: entry.namespace, topics: [], skipped: true }
+            : { namespace: entry.namespace, topics: [...entry.rotated] },
+        ),
+      },
+    });
+    return { rotated, root, namespaces };
+  }
+
+  /**
    * Triggers a durable-log compaction on demand (EB-573):
    * `triggerDurableLogCompaction(topic?, actor?)` rewrites the live
    * file of one topic — or of every topic with live records when no
