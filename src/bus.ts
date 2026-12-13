@@ -30399,6 +30399,94 @@ export class EventBus {
   }
 
   /**
+   * Triggers a durable-log S3 offload pass on demand for the whole
+   * log at once (EB-624): the root log first, then every namespace's
+   * child log in registration order — the one-call combination of
+   * `triggerDurableLogOffload` (EB-570) and
+   * `triggerAllNamespacesDurableLogOffload` (EB-583), which between
+   * them left a maintenance-window drain as two calls and two audit
+   * entries to reconcile by hand. It returns what the passes did —
+   * `{ uploaded, failed, keys, root, namespaces }` — where `root`
+   * is the root log's `{ uploaded, failed }`, `namespaces` is one
+   * `{ namespace, uploaded, failed }` entry per namespace that has
+   * a child log, the totals sum both, and `keys` is the union of
+   * the keys the passes newly uploaded, root first.
+   *
+   * A namespace registered before the durable log was enabled has
+   * no child log and is skipped, not refused — its topics fell back
+   * to the root log (`durableLogForTopic` `?? root`), which this
+   * trigger's root pass already covers, so nothing is offloaded
+   * twice and nothing is missed (along EB-583). The trigger is
+   * recorded once in the subscription audit log as
+   * `durable_log_all_offload_triggered` (with
+   * `{ uploaded, failed, root, namespaces }` in `detail` — counts
+   * and prefixes only, and the keys are never recorded, since a key
+   * names a remote object). A bus with no namespaces still runs the
+   * root pass and audits with an empty `namespaces` list. The
+   * passes themselves are unchanged: segments the remote manifest
+   * already knows are not re-pushed, a dry-run client only
+   * rehearses (keys are returned, no upload, no manifest write, no
+   * local trim), and per-segment failures are counted in `failed`
+   * and retried on the next trigger — the trigger never throws for
+   * a remote failure, and one log's failures do not stop the rest.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed
+   * with `durableLogDir` nor enabled live via `setDurableLog`
+   * (EB-567) — has nothing to offload and throws `RangeError`. A
+   * log constructed without `durableLogSegmentOffload` does not
+   * throw: there is no remote to push to, so its pass is a zero
+   * result (the `offloadNow` empty form) — enable offload live
+   * with `setDurableLogSegmentOffload` (EB-571) first.
+   *
+   * Orthogonal to EB-570/581/583/623 (those trigger the root, one
+   * namespace, every namespace, and one topic — this triggers the
+   * root and every namespace together), to EB-399 (that swaps the
+   * offload client — this walks whichever client is live), and to
+   * EB-362 (that retunes the local retain count — this triggers
+   * the passes that trim).
+   *
+   * Throws `RangeError` for a bad actor or when the bus has no
+   * durable log (neither constructed with `durableLogDir` nor
+   * enabled live via `setDurableLog`, EB-567).
+   */
+  triggerAllDurableLogOffload(
+    actor = 'system',
+  ): {
+    uploaded: number;
+    failed: number;
+    keys: string[];
+    root: { uploaded: number; failed: number };
+    namespaces: { namespace: string; uploaded: number; failed: number }[];
+  } {
+    assertValidActor(actor, 'triggerAllDurableLogOffload');
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'triggerAllDurableLogOffload requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    const rootResult = log.offloadNow();
+    const root = { uploaded: rootResult.uploaded, failed: rootResult.failed };
+    const namespaces: { namespace: string; uploaded: number; failed: number }[] = [];
+    const keys: string[] = [...rootResult.keys];
+    let uploaded = root.uploaded;
+    let failed = root.failed;
+    for (const [prefix, child] of this.namespaceLogs) {
+      const result = child.offloadNow();
+      namespaces.push({ namespace: prefix, uploaded: result.uploaded, failed: result.failed });
+      uploaded += result.uploaded;
+      failed += result.failed;
+      keys.push(...result.keys);
+    }
+    this.auditSubscription({
+      action: 'durable_log_all_offload_triggered',
+      actor,
+      detail: { uploaded, failed, root, namespaces },
+    });
+    return { uploaded, failed, keys, root, namespaces };
+  }
+
+  /**
    * Triggers a durable-log S3 offload pass on demand for one topic
    * alone (EB-623), the topic twin of `triggerDurableLogOffload`
    * (EB-570), `triggerNamespaceDurableLogOffload` (EB-581), and
