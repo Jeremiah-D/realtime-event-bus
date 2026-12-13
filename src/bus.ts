@@ -31186,6 +31186,104 @@ export class EventBus {
   }
 
   /**
+   * Triggers a durable-log compaction on demand for the whole log at
+   * once (EB-629): `triggerAllDurableLogCompaction(topic?, actor?)`
+   * rewrites the live file of one topic — or of every topic with live
+   * records when no topic is given — on the root log first, then on
+   * each namespace child log in registration order, so an operator
+   * can reclaim dead weight (expired records, superseded keys) across
+   * every tenant inside one maintenance window instead of calling the
+   * root trigger (EB-573) and then the namespace trigger (EB-577)
+   * once per namespace and summing the results by hand. Each pass runs
+   * that log's compaction directly: the same pipeline (key TTL, age
+   * retention, byte bound, keyed compaction / count slice, atomic
+   * rewrite, index rebuilds) reclaims the space synchronously, and
+   * only live files are rewritten — archived segments are untouched,
+   * and seq-0 delayed-delivery schedule records never age out. It
+   * returns what the passes did — `{ compacted, root, namespaces }` —
+   * where `compacted` is the union of the compacted topics, root
+   * first, `root` is the root log's `{ compacted }`, and `namespaces`
+   * is one `{ namespace, compacted }` entry per namespace that has a
+   * child log.
+   *
+   * A namespace registered before the durable log was enabled has no
+   * child log and is skipped, not refused — its topics fell back to
+   * the root log (`durableLogForTopic` `?? root`), which this
+   * trigger's root pass already covers, so nothing is compacted twice
+   * and nothing is missed (along EB-624/627); it gets no `namespaces`
+   * entry. This differs from the single-namespace trigger (EB-577),
+   * which refuses such a namespace because it has no root pass to
+   * fall back on. The trigger is recorded once in the subscription
+   * audit log as `durable_log_all_compaction_triggered` (with
+   * `{ topics, root, namespaces }` in `detail` — only the compacted
+   * topics overall and per log, never record counts or byte totals;
+   * the reclaimed volume is read off `getStats().durableLog` before
+   * and after). A topic already inside every bound is silently
+   * skipped on every log (not listed, not rewritten), as is an
+   * unknown topic, and a second trigger right after the first reports
+   * empty lists everywhere. The keyCompaction switch is not a gate:
+   * a bus without it still compacts under the count/age/byte bounds
+   * on every log.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed with
+   * `durableLogDir` nor enabled live via `setDurableLog` (EB-567) —
+   * has nothing to compact and throws `RangeError`.
+   *
+   * Orthogonal to EB-573/577 (those compact the root and one
+   * namespace — this compacts the root and every namespace together),
+   * to EB-627 (that seals the live segments — this rewrites the live
+   * files the seal then leaves behind), and to EB-624 (that triggers
+   * the offload passes — this reclaims the live files the passes
+   * leave alone).
+   *
+   * Throws `RangeError` for a bad actor, for an empty or non-string
+   * topic, or when the bus has no durable log (neither constructed
+   * with `durableLogDir` nor enabled live via `setDurableLog`,
+   * EB-567).
+   */
+  triggerAllDurableLogCompaction(
+    topic?: string,
+    actor = 'system',
+  ): {
+    compacted: string[];
+    root: { compacted: string[] };
+    namespaces: { namespace: string; compacted: string[] }[];
+  } {
+    assertValidActor(actor, 'triggerAllDurableLogCompaction');
+    if (topic !== undefined && (typeof topic !== 'string' || topic.length === 0)) {
+      throw new RangeError('topic must be a non-empty string');
+    }
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'triggerAllDurableLogCompaction requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    const rootCompacted = log.compactNow(topic);
+    const root = { compacted: rootCompacted };
+    const namespaces: { namespace: string; compacted: string[] }[] = [];
+    const compacted: string[] = [...rootCompacted];
+    for (const [prefix, child] of this.namespaceLogs) {
+      const childCompacted = child.compactNow(topic);
+      namespaces.push({ namespace: prefix, compacted: childCompacted });
+      compacted.push(...childCompacted);
+    }
+    this.auditSubscription({
+      action: 'durable_log_all_compaction_triggered',
+      actor,
+      detail: {
+        topics: [...compacted],
+        root: { topics: [...rootCompacted] },
+        namespaces: namespaces.map((entry) => ({
+          namespace: entry.namespace,
+          topics: [...entry.compacted],
+        })),
+      },
+    });
+    return { compacted, root, namespaces };
+  }
+
+  /**
    * Flips the durable log's keyed compaction live (EB-364):
    * `setDurableLogKeyCompaction(enabled, actor?)` switches the log
    * between Kafka-style latest-per-key retention and full-history
