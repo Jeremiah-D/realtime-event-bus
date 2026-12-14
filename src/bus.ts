@@ -74730,6 +74730,65 @@ export class EventBus {
   }
 
   /**
+   * Verifies every namespace child log's archived-segment hash chain
+   * at once (EB-634), without the root log: each child log in
+   * registration order — the tenant-only counterpart of
+   * `verifyAllDurableLogSegmentChain` (EB-628), so a per-tenant
+   * integrity sweep does not mix a root-log problem into the tenant
+   * report, and does not need one
+   * `verifyNamespaceDurableLogSegmentChain` (EB-578) call per
+   * namespace stitched together by the caller. The same five issue
+   * kinds — `link` / `hash` / `missing` / `rogue` / `unreadable` —
+   * are read from each child log's own in-memory chain view, so the
+   * bus keeps running: no stop, no manifest re-read, no race with
+   * the archive pass. The root log is not verified and its segments
+   * are not counted; the live (unsealed) segment is not chained and
+   * is never counted on any log. Read-only and unaudited, like
+   * `verifyPublishAuditChain` — this reports damage, it never
+   * repairs a chain.
+   *
+   * Returns `{ ok, segments, namespaces }`, where `namespaces` is
+   * one `{ namespace, ok, segments, issues }` entry per namespace
+   * that has a child log, `ok` is the AND over every child report,
+   * and `segments` is their sum. Issues stay on the row of the log
+   * that produced them, unmerged and unrewritten, so the damaged
+   * tenant is named by its row alone.
+   *
+   * A namespace registered before the durable log was enabled has
+   * no child log and is skipped, not refused — its topics fell back
+   * to the root log (`durableLogForTopic` `?? root`), which this
+   * tenant-only report deliberately does not cover (along
+   * EB-624/627/628); it gets no `namespaces` entry. This differs
+   * from the single-namespace verify (EB-578), which refuses such a
+   * namespace rather than verifying the root log under its name.
+   * Chain verification needs no rotation / archive / compaction /
+   * offload configuration: a child log with no sealed segments
+   * reports an empty chain on its row.
+   *
+   * Returns `{ ok: true, segments: 0, namespaces: [] }` when the
+   * bus has no durable log, and likewise when no namespace has a
+   * child log — there is nothing to verify.
+   */
+  verifyAllNamespacesDurableLogSegmentChain(): {
+    ok: boolean;
+    segments: number;
+    namespaces: ({ namespace: string } & SegmentChainReport)[];
+  } {
+    const namespaces: ({ namespace: string } & SegmentChainReport)[] = [];
+    let ok = true;
+    let segments = 0;
+    if (this.durableLog != null) {
+      for (const [prefix, child] of this.namespaceLogs) {
+        const report = child.verifySegmentChainLive();
+        namespaces.push({ namespace: prefix, ...report });
+        ok = ok && report.ok;
+        segments += report.segments;
+      }
+    }
+    return { ok, segments, namespaces };
+  }
+
+  /**
    * Queries the trace span archive journal (EB-167): the bounded
    * in-memory read view of every sampled delivery-pipeline trace span
    * (`{ v, traceId, spanId, parentId?, name, at, durationMs, attrs }`),

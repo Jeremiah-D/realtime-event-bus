@@ -1328,7 +1328,12 @@ library.
   registered before the durable log was enabled has no child log and is
   skipped (its topics fell back to the root log, which the root row
   covers) rather than refused as in the single-namespace verify — and a
-  bus without a durable log reports an empty chain. A damaged segment is still isolated
+  bus without a durable log reports an empty chain. For a tenant-only
+  sweep that leaves the root log out of the report entirely,
+  `EventBus.verifyAllNamespacesDurableLogSegmentChain()` (EB-634)
+  returns `{ok, segments, namespaces}` over the namespace child logs
+  alone, with the same row shape, AND/sum aggregation, and
+  skip-not-refuse rule for namespaces without a child log. A damaged segment is still isolated
   in-process per the EB-94 convention (skipped, counted, audited);
   offline, the chain keeps naming its original digest, so verify reports
   the tamper instead of silently dropping the link. Rotation and
