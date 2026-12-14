@@ -30841,6 +30841,121 @@ export class EventBus {
   }
 
   /**
+   * Triggers a durable-log segment rotation on demand for every
+   * namespace's child log at once (EB-633):
+   * `triggerAllNamespacesDurableLogSegmentRotation(topic?, actor?)`
+   * seals the live segment of one topic — or of every topic with
+   * live records when no topic is given — on each namespace child
+   * log in registration order, the all-namespaces fan-out of
+   * `triggerNamespaceDurableLogSegmentRotation` (EB-575), so an
+   * operator can seal every tenant's segments inside one maintenance
+   * window instead of calling the namespace trigger once per
+   * namespace and reconciling the results by hand. Each seal is the
+   * same O(1) rename the single-log triggers run, with the same
+   * background archive pass gzipping and indexing it, so the trigger
+   * itself never blocks publishing. This is the tenant-only first
+   * step of the rotate → archive → offload chain: the archive and
+   * offload steps already have their all-namespaces triggers
+   * (EB-632/583), and this closes the rotation step to match. It
+   * returns what the passes did — `{ rotated, namespaces }` — where
+   * `rotated` is the union of the sealed topics in registration
+   * order and `namespaces` is one `{ namespace, rotated }` entry
+   * per namespace that has a child log.
+   *
+   * Only the namespace child logs seal: the root log is untouched —
+   * seal it with `triggerDurableLogSegmentRotation` (EB-572), or
+   * the root and every namespace together with
+   * `triggerAllDurableLogSegmentRotation` (EB-627). A namespace
+   * registered before the durable log was enabled has no child log
+   * and is skipped, not refused, with no `namespaces` entry — its
+   * topics fell back to the root log (`durableLogForTopic`
+   * `?? root`), which this trigger deliberately leaves alone, so
+   * the root trigger (EB-572) is what covers them. This differs
+   * from the single-namespace trigger (EB-575), which refuses such
+   * a namespace with `RangeError` because the caller named it
+   * explicitly; a fan-out over every namespace must not fail on one
+   * tenant that predates the durable log (along EB-583/631/632). A
+   * child log with no segment rotation configured is likewise
+   * skipped rather than aborting the whole seal — one tenant's
+   * unconfigured log must not leave every other tenant's segments
+   * open — and its entry carries `skipped: true` with an empty
+   * `rotated` list so the operator can see which tenant was left
+   * unsealed (along EB-627). The trigger is recorded once in the
+   * subscription audit log as
+   * `durable_log_all_namespaces_segment_rotation_triggered` (with
+   * `{ topics, namespaces }` in `detail` — the sealed topics
+   * overall and per namespace, plus the skipped markers; never
+   * segment names or seqs). A bus with no namespaces records an
+   * empty result (`{ rotated: [], namespaces: [] }`) and still
+   * audits. An empty or unknown topic is silently skipped on every
+   * child log, and a second trigger right after the first reports
+   * empty lists everywhere.
+   *
+   * Fail-closed: a bus with no durable log — neither constructed
+   * with `durableLogDir` nor enabled live via `setDurableLog`
+   * (EB-567) — has nothing to rotate and throws `RangeError`.
+   * Unlike the all-log trigger (EB-627) there is no root-rotation
+   * gate, because the root log is not this trigger's to seal; a
+   * child log without rotation is reported through its `skipped`
+   * marker instead. The trigger never throws for a failed rename —
+   * the segment stays live and the next append retries.
+   *
+   * Orthogonal to EB-572 (that seals the root log — this seals
+   * every namespace child log), to EB-575 (that seals one namespace
+   * — this fans out to all of them), to EB-627 (that seals the
+   * root and every namespace together — this leaves the root
+   * alone), and to EB-632 (that archives the sealed segments —
+   * this seals the live segments the archive pass then gzips).
+   *
+   * Throws `RangeError` for a bad actor, for an empty or non-string
+   * topic, or when the bus has no durable log (neither constructed
+   * with `durableLogDir` nor enabled live via `setDurableLog`,
+   * EB-567).
+   */
+  triggerAllNamespacesDurableLogSegmentRotation(
+    topic?: string,
+    actor = 'system',
+  ): {
+    rotated: string[];
+    namespaces: { namespace: string; rotated: string[]; skipped?: true }[];
+  } {
+    assertValidActor(actor, 'triggerAllNamespacesDurableLogSegmentRotation');
+    if (topic !== undefined && (typeof topic !== 'string' || topic.length === 0)) {
+      throw new RangeError('topic must be a non-empty string');
+    }
+    const log = this.durableLog;
+    if (log == null) {
+      throw new RangeError(
+        'triggerAllNamespacesDurableLogSegmentRotation requires EventBusOptions.durableLogDir to be set',
+      );
+    }
+    const namespaces: { namespace: string; rotated: string[]; skipped?: true }[] = [];
+    const rotated: string[] = [];
+    for (const [prefix, child] of this.namespaceLogs) {
+      if (child.currentSegmentRotation() === undefined) {
+        namespaces.push({ namespace: prefix, rotated: [], skipped: true });
+        continue;
+      }
+      const childRotated = child.rotateSegmentsNow(topic);
+      namespaces.push({ namespace: prefix, rotated: childRotated });
+      rotated.push(...childRotated);
+    }
+    this.auditSubscription({
+      action: 'durable_log_all_namespaces_segment_rotation_triggered',
+      actor,
+      detail: {
+        topics: [...rotated],
+        namespaces: namespaces.map((entry) =>
+          entry.skipped === true
+            ? { namespace: entry.namespace, topics: [], skipped: true }
+            : { namespace: entry.namespace, topics: [...entry.rotated] },
+        ),
+      },
+    });
+    return { rotated, namespaces };
+  }
+
+  /**
    * Triggers a durable-log compaction on demand (EB-573):
    * `triggerDurableLogCompaction(topic?, actor?)` rewrites the live
    * file of one topic — or of every topic with live records when no
