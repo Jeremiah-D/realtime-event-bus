@@ -8624,6 +8624,22 @@ export interface BusStats {
      */
     segments: Record<string, { live: number; segments: number; archived: number }>;
     /**
+     * Root durable-log S3 offload uploads (EB-635): archived segments
+     * the root log uploaded to the remote. Carried by the stats spread
+     * since offload shipped; declared here so typed readers (the EB-101
+     * doctor) can see it alongside the per-namespace rows below.
+     * Absent on snapshots taken before this declaration.
+     */
+    offloadUploaded?: number;
+    /**
+     * Root durable-log S3 offload failures (EB-635): root-log offload
+     * attempts that failed (segment upload or manifest write). The
+     * doctor warns on any count above zero, the same level as a
+     * namespace child log's failures (EB-588). Absent on snapshots
+     * taken before this declaration — readers treat absent as 0.
+     */
+    offloadFailed?: number;
+    /**
      * Durable-log S3 offload readbacks (EB-218): remote segment pulls
      * that reached S3 (cache misses). 0 when offload is disabled.
      */

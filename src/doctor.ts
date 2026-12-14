@@ -542,6 +542,14 @@ function checkDurableLog(input: DoctorInput): HealthCheck {
   if (log.corruptSegments > 0) evidence.push(`${log.corruptSegments} corrupt segment(s) isolated by checksum (EB-94 sidecar)`);
   if (log.corruptArchives > 0) evidence.push(`${log.corruptArchives} corrupt archive(s)`);
   if (log.corruptLines > 0) evidence.push(`${log.corruptLines} malformed line(s) skipped`);
+  // EB-635: the root log's own offload failures were the mirror image
+  // of the EB-588 gap — namespace rows warned, but a root log whose
+  // STS credentials expired (every offload failing) still reported
+  // healthy, even though the counter rides the stats spread into this
+  // snapshot. Warn at the same level as a namespace's failures; the
+  // field is optional on older snapshots, so absent reads as 0.
+  const rootOffloadFailed = log.offloadFailed ?? 0;
+  if (rootOffloadFailed > 0) evidence.push(`root log: ${rootOffloadFailed} failed offload(s)`);
   // EB-588: per-namespace durable-log faults are invisible in the root
   // row — a tenant whose STS credentials expired (every offload failing)
   // or whose child log has a corrupt segment would leave
@@ -574,6 +582,11 @@ function checkDurableLog(input: DoctorInput): HealthCheck {
   if (corruptNamespaces.length > 0) {
     suggestions.push(
       `locate the damaged segment(s) with verifyNamespaceDurableLogSegmentChain(${corruptNamespaces.map(([prefix]) => `"${prefix}"`).join(', ')}) (EB-578)`,
+    );
+  }
+  if (rootOffloadFailed > 0) {
+    suggestions.push(
+      'check the STS credentials / bucket permissions for the root log and compare getStats().durableLog',
     );
   }
   if (failedOffloads.length > 0) {
