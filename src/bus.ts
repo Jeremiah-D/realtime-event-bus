@@ -594,6 +594,7 @@ export type {
   DoctorOptions,
   HealthCheck,
   HealthStatus,
+  PersistenceWriteErrorsInput,
 } from './doctor.ts';
 export type {
   AutoRemediateOptions,
@@ -82462,6 +82463,12 @@ export class EventBus {
       circuitBreakers: stats.circuitBreakers,
       pausedTopics: stats.pausedTopics,
       durableLog: stats.durableLog,
+      persistenceWriteErrors: {
+        publishAuditWriteErrors: stats.publishAuditWriteErrors,
+        traceArchiveWriteErrors: stats.traceArchiveWriteErrors,
+        traceArchiveCorruptLines: stats.traceArchiveCorruptLines,
+        offsetStoreWriteErrors: stats.offsetStoreWriteErrors,
+      },
     };
   }
 

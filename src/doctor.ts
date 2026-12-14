@@ -71,6 +71,18 @@ export interface BreachingSubscriberInput {
   thresholdMs: number;
 }
 
+/** Best-effort persistence failure counters (EB-637), copied from `getStats()`. */
+export interface PersistenceWriteErrorsInput {
+  /** Publish-audit journal (EB-138) disk write/rotation failures. */
+  publishAuditWriteErrors: number;
+  /** Trace span archive journal (EB-167) disk write/rotation failures. */
+  traceArchiveWriteErrors: number;
+  /** Trace span archive corrupt JSONL lines skipped on recovery. */
+  traceArchiveCorruptLines: number;
+  /** Failed external `OffsetStore.set` calls (EB-114). */
+  offsetStoreWriteErrors: number;
+}
+
 /** One reliable subscriber's current dead-letter queue occupancy. */
 export interface DlqBacklogInput {
   subscriberId: string;
@@ -131,6 +143,12 @@ export interface DoctorInput {
    */
   pausedTopics?: BusStats['pausedTopics'];
   durableLog?: BusStats['durableLog'];
+  /**
+   * Best-effort persistence failure counters (EB-637). Absent on
+   * snapshots taken before EB-637 wired them through — treated exactly
+   * like all four counters at zero.
+   */
+  persistenceWriteErrors?: PersistenceWriteErrorsInput;
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -639,6 +657,67 @@ function checkDurableLog(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkPersistenceWriteErrors(input: DoctorInput): HealthCheck {
+  // EB-637: three persistence lanes are deliberately best-effort — the
+  // publish-audit journal (EB-138), the trace span archive (EB-167),
+  // and the external offset store (EB-114) count failures instead of
+  // throwing into the publish/commit path. Those counters sat in
+  // getStats() where nobody watches them, so a full disk or a dead
+  // offset store left exportBusHealth() reporting healthy until a
+  // restart exposed the audit-chain gaps / rolled-back offsets. Any
+  // count above zero warns, per lane, like durable-log malformed
+  // lines; the counters are monotonic since start, so the warn is a
+  // "this happened, go look" signal, not a live-state grade. Absent
+  // field (old snapshot) reads as all zero.
+  const errors = input.persistenceWriteErrors;
+  const publishAudit = errors?.publishAuditWriteErrors ?? 0;
+  const traceArchive = errors?.traceArchiveWriteErrors ?? 0;
+  const traceCorrupt = errors?.traceArchiveCorruptLines ?? 0;
+  const offsetStore = errors?.offsetStoreWriteErrors ?? 0;
+  if (publishAudit === 0 && traceArchive === 0 && traceCorrupt === 0 && offsetStore === 0) {
+    return {
+      name: 'persistence-write-errors',
+      status: 'pass',
+      detail: 'no persistence write errors: publish-audit, trace-archive, and offset-store writes are all landing',
+      suggestion: 'none',
+    };
+  }
+  const evidence: string[] = [];
+  const suggestions: string[] = [];
+  if (publishAudit > 0) {
+    evidence.push(`publish-audit journal: ${publishAudit} write error(s) — audit entries never reached disk`);
+    suggestions.push(
+      'check disk space and permissions for the publish-audit journal directory (the on-disk audit chain has gaps) and compare getStats().publishAuditWriteErrors',
+    );
+  }
+  if (traceArchive > 0) {
+    evidence.push(`trace-archive journal: ${traceArchive} write error(s) — spans never reached disk`);
+    suggestions.push(
+      'check disk space and permissions for the trace-archive journal directory and compare getStats().traceArchiveWriteErrors',
+    );
+  }
+  if (traceCorrupt > 0) {
+    evidence.push(`trace-archive journal: ${traceCorrupt} corrupt line(s) skipped on recovery`);
+    suggestions.push(
+      'inspect the trace-archive journal around the corrupt line(s); check disk health and producer encoding if the count keeps growing',
+    );
+  }
+  if (offsetStore > 0) {
+    evidence.push(
+      `offset store: ${offsetStore} write error(s) — committed offsets are memory-only until the store recovers`,
+    );
+    suggestions.push(
+      'check external offset store connectivity and credentials (offsets committed while it is down roll back on restart) and compare getStats().offsetStoreWriteErrors',
+    );
+  }
+  return {
+    name: 'persistence-write-errors',
+    status: 'warn',
+    detail: `persistence write failures since start: ${evidence.join('; ')}`,
+    suggestion: suggestions.join('; '),
+  };
+}
+
 function checkPartitionCoverage(input: DoctorInput): HealthCheck {
   // EB-101 asks for a "quorum" check. This bus has no quorum concept at
   // all (verified: the word "quorum" appears nowhere in src/) — there is
@@ -693,6 +772,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkCircuitBreakers(input),
     checkPausedTopics(input),
     checkDurableLog(input),
+    checkPersistenceWriteErrors(input),
     checkPartitionCoverage(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')

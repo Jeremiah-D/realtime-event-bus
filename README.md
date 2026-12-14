@@ -8037,8 +8037,16 @@ Checks, in order:
   `open` fails (publishes are being fast-fail refused right now);
   `half-open` warns (the gate is probing the downstream); graded on
   the live state only, never the cumulative trip counter.
+- `paused-topics` — an active topic-pause rule (EB-88) in shed mode
+  fails (publishes are being rejected), as does a queue-mode rule at
+  its buffer bound; a queue-mode rule holding publishes warns.
 - `durable-log` — corrupt segments/archives isolated by checksum
   (EB-94 sidecar) fail; malformed lines skipped during recovery warn.
+- `persistence-write-errors` — the best-effort persistence lanes warn
+  on any failure since start: publish-audit journal (EB-138) and
+  trace-archive journal (EB-167) write errors, trace-archive corrupt
+  lines skipped on recovery, and external offset-store (EB-114) write
+  errors (committed offsets are memory-only until the store recovers).
 - `partition-coverage` — partitioned consumer groups (EB-90) with
   fewer live members than configured partitions warn. Note: this bus
   has no quorum concept (the word "quorum" appears nowhere in the
