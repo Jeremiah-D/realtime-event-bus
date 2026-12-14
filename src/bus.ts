@@ -8725,6 +8725,22 @@ export interface BusStats {
         keyTtlEvicted: number;
         /** Archived segments isolated by checksum verification. */
         corruptSegments: number;
+        /**
+         * Archive files in the child log that failed to decompress
+         * during archived reads (EB-636) — the per-tenant half of the
+         * root row's `corruptArchives`. Always populated by
+         * `getStats()` (0 when the namespace has no child log);
+         * optional only so snapshots taken before this field existed
+         * still type-check — readers treat absent as 0.
+         */
+        corruptArchives?: number;
+        /**
+         * Malformed lines skipped in the child log during
+         * recovery/reads (EB-636) — the per-tenant half of the root
+         * row's `corruptLines`. Same population/optionality as
+         * `corruptArchives` above.
+         */
+        corruptLines?: number;
       }
     >;
   };
@@ -82299,6 +82315,12 @@ export class EventBus {
               // view and retention counters — the per-tenant half of
               // the root row's spread above — so an operator can see
               // which tenant is backing up or evicting.
+              // Per-namespace corrupt-archive / malformed-line counts
+              // (EB-636): the same row also carries the child log's
+              // `corruptArchives` / `corruptLines`, so the EB-101 doctor
+              // grades a tenant's unreadable archives and skipped lines
+              // at the same levels as the root log's instead of
+              // reporting healthy over a broken child log.
               ...(this.namespaces.size === 0
                 ? {}
                 : {
@@ -82324,6 +82346,8 @@ export class EventBus {
                           retentionEvicted: childStats?.retentionEvicted ?? 0,
                           keyTtlEvicted: childStats?.keyTtlEvicted ?? 0,
                           corruptSegments: childStats?.corruptSegments ?? 0,
+                          corruptArchives: childStats?.corruptArchives ?? 0,
+                          corruptLines: childStats?.corruptLines ?? 0,
                         };
                       }
                       return rows;

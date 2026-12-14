@@ -147,6 +147,8 @@ const segmentCounts = (log: DurableTopicLog) => {
     retentionEvicted: s.retentionEvicted,
     keyTtlEvicted: s.keyTtlEvicted,
     corruptSegments: s.corruptSegments,
+    corruptArchives: s.corruptArchives,
+    corruptLines: s.corruptLines,
   };
 };
 
@@ -169,6 +171,8 @@ const ZERO_COUNTERS = {
   retentionEvicted: 0,
   keyTtlEvicted: 0,
   corruptSegments: 0,
+  corruptArchives: 0,
+  corruptLines: 0,
 };
 
 /** Appends 5 records to a log, then waits for the archive pass to seal the segment. */
@@ -305,6 +309,8 @@ test('the snapshot carries only counts — no keys, endpoints, or client materia
   assert.deepEqual(Object.keys(durableLog.namespaces!.t1).sort(), [
     'archived',
     'bytes',
+    'corruptArchives',
+    'corruptLines',
     'corruptSegments',
     'entries',
     'keyTtlEvicted',

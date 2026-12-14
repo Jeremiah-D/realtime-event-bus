@@ -559,9 +559,29 @@ function checkDurableLog(input: DoctorInput): HealthCheck {
   // failed offloads warn. No new threshold: any count above zero reports.
   const namespaces = log.namespaces ?? {};
   const corruptNamespaces = Object.entries(namespaces).filter(([, row]) => row.corruptSegments > 0);
+  // EB-636: the child log's corrupt archives and malformed lines were
+  // the remaining root/child asymmetry — the root row fails on corrupt
+  // archives and warns on skipped lines, but a tenant whose archive
+  // files no longer decompress (data unavailable for replay) or whose
+  // lines keep being skipped still reported healthy, because the
+  // namespace row did not even carry the two counters. Grade them at
+  // the root levels: archives hard, lines warn. The fields are
+  // optional on older snapshots, so absent reads as 0.
+  const corruptArchiveNamespaces = Object.entries(namespaces).filter(
+    ([, row]) => (row.corruptArchives ?? 0) > 0,
+  );
+  const corruptLineNamespaces = Object.entries(namespaces).filter(
+    ([, row]) => (row.corruptLines ?? 0) > 0,
+  );
   const failedOffloads = Object.entries(namespaces).filter(([, row]) => row.offloadFailed > 0);
   for (const [prefix, row] of corruptNamespaces) {
     evidence.push(`namespace "${prefix}": ${row.corruptSegments} corrupt segment(s)`);
+  }
+  for (const [prefix, row] of corruptArchiveNamespaces) {
+    evidence.push(`namespace "${prefix}": ${row.corruptArchives ?? 0} corrupt archive(s)`);
+  }
+  for (const [prefix, row] of corruptLineNamespaces) {
+    evidence.push(`namespace "${prefix}": ${row.corruptLines ?? 0} malformed line(s) skipped`);
   }
   for (const [prefix, row] of failedOffloads) {
     evidence.push(`namespace "${prefix}": ${row.offloadFailed} failed offload(s)`);
@@ -574,7 +594,11 @@ function checkDurableLog(input: DoctorInput): HealthCheck {
       suggestion: 'none',
     };
   }
-  const hard = log.corruptSegments > 0 || log.corruptArchives > 0 || corruptNamespaces.length > 0;
+  const hard =
+    log.corruptSegments > 0 ||
+    log.corruptArchives > 0 ||
+    corruptNamespaces.length > 0 ||
+    corruptArchiveNamespaces.length > 0;
   const suggestions: string[] = [];
   if (log.corruptSegments > 0 || log.corruptArchives > 0) {
     suggestions.push('investigate disk/hardware health: corrupt segments were skipped and their data is unavailable for replay — restore from backup if the data matters');
@@ -582,6 +606,16 @@ function checkDurableLog(input: DoctorInput): HealthCheck {
   if (corruptNamespaces.length > 0) {
     suggestions.push(
       `locate the damaged segment(s) with verifyNamespaceDurableLogSegmentChain(${corruptNamespaces.map(([prefix]) => `"${prefix}"`).join(', ')}) (EB-578)`,
+    );
+  }
+  if (corruptArchiveNamespaces.length > 0) {
+    suggestions.push(
+      `locate the damaged archive(s) with verifyNamespaceDurableLogSegmentChain(${corruptArchiveNamespaces.map(([prefix]) => `"${prefix}"`).join(', ')}) (EB-578): corrupt archives were skipped and their data is unavailable for replay — restore from backup if the data matters`,
+    );
+  }
+  if (corruptLineNamespaces.length > 0) {
+    suggestions.push(
+      `malformed lines were skipped during recovery in ${corruptLineNamespaces.map(([prefix]) => `"${prefix}"`).join(', ')}; check the producer encoding for that namespace if the count keeps growing`,
     );
   }
   if (rootOffloadFailed > 0) {
