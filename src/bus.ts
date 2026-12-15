@@ -8626,6 +8626,26 @@ export interface BusStats {
      */
     segments: Record<string, { live: number; segments: number; archived: number }>;
     /**
+     * Lines in the root log's group-offset journal
+     * (`__group_offsets.jsonl`, EB-640). Carried by the stats spread
+     * since the journal shipped; declared here so typed readers can
+     * see it alongside the per-namespace rows below. Absent on
+     * snapshots taken before this declaration.
+     */
+    offsetEntries?: number;
+    /**
+     * Lines in the root log's subscriber-dedup journal
+     * (`__dedup.jsonl`, EB-640). Same spread/declaration story as
+     * `offsetEntries` above.
+     */
+    dedupEntries?: number;
+    /**
+     * Lines in the root log's publish-dedup journal
+     * (`__publish_dedup.jsonl`, EB-640). Same spread/declaration
+     * story as `offsetEntries` above.
+     */
+    publishDedupEntries?: number;
+    /**
      * Root durable-log S3 offload uploads (EB-635): archived segments
      * the root log uploaded to the remote. Carried by the stats spread
      * since offload shipped; declared here so typed readers (the EB-101
@@ -8743,6 +8763,30 @@ export interface BusStats {
          * `corruptArchives` above.
          */
         corruptLines?: number;
+        /**
+         * Lines in the child log's group-offset journal (EB-640) —
+         * the per-tenant half of the root row's `offsetEntries`, so
+         * a tenant's side-journal growth toward its compaction
+         * trigger is visible before it fires. Always populated by
+         * `getStats()` (0 when the namespace has no child log);
+         * optional only so snapshots taken before this field existed
+         * still type-check — readers treat absent as 0.
+         */
+        offsetEntries?: number;
+        /**
+         * Lines in the child log's subscriber-dedup journal
+         * (EB-640) — the per-tenant half of the root row's
+         * `dedupEntries`. Same population/optionality as
+         * `offsetEntries` above.
+         */
+        dedupEntries?: number;
+        /**
+         * Lines in the child log's publish-dedup journal (EB-640) —
+         * the per-tenant half of the root row's
+         * `publishDedupEntries`. Same population/optionality as
+         * `offsetEntries` above.
+         */
+        publishDedupEntries?: number;
       }
     >;
   };
@@ -82323,6 +82367,12 @@ export class EventBus {
               // grades a tenant's unreadable archives and skipped lines
               // at the same levels as the root log's instead of
               // reporting healthy over a broken child log.
+              // Per-namespace side-journal line counts (EB-640): the
+              // same row also carries the child log's `offsetEntries`
+              // / `dedupEntries` / `publishDedupEntries`, so a tenant's
+              // journal growth toward its compaction trigger is
+              // visible per tenant instead of only in the root log's
+              // aggregates.
               ...(this.namespaces.size === 0
                 ? {}
                 : {
@@ -82350,6 +82400,9 @@ export class EventBus {
                           corruptSegments: childStats?.corruptSegments ?? 0,
                           corruptArchives: childStats?.corruptArchives ?? 0,
                           corruptLines: childStats?.corruptLines ?? 0,
+                          offsetEntries: childStats?.offsetEntries ?? 0,
+                          dedupEntries: childStats?.dedupEntries ?? 0,
+                          publishDedupEntries: childStats?.publishDedupEntries ?? 0,
                         };
                       }
                       return rows;

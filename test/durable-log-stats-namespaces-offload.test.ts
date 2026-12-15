@@ -149,6 +149,9 @@ const segmentCounts = (log: DurableTopicLog) => {
     corruptSegments: s.corruptSegments,
     corruptArchives: s.corruptArchives,
     corruptLines: s.corruptLines,
+    offsetEntries: s.offsetEntries,
+    dedupEntries: s.dedupEntries,
+    publishDedupEntries: s.publishDedupEntries,
   };
 };
 
@@ -173,6 +176,9 @@ const ZERO_COUNTERS = {
   corruptSegments: 0,
   corruptArchives: 0,
   corruptLines: 0,
+  offsetEntries: 0,
+  dedupEntries: 0,
+  publishDedupEntries: 0,
 };
 
 /** Appends 5 records to a log, then waits for the archive pass to seal the segment. */
@@ -312,10 +318,13 @@ test('the snapshot carries only counts — no keys, endpoints, or client materia
     'corruptArchives',
     'corruptLines',
     'corruptSegments',
+    'dedupEntries',
     'entries',
     'keyTtlEvicted',
     'offloadFailed',
     'offloadUploaded',
+    'offsetEntries',
+    'publishDedupEntries',
     'retentionEvicted',
     's3ReadbackBytes',
     's3ReadbackCacheHits',

@@ -5178,7 +5178,14 @@ Semantics:
   its on-disk history (sequence/stats cursors reseeded, like the root
   log's construction-time recovery).
 - **Stats & metrics.** `getStats()` gains per-namespace aggregates
-  (derived from the existing per-topic `TopicStats`); Prometheus
+  (derived from the existing per-topic `TopicStats`), and
+  `getStats().durableLog.namespaces` rows carry each child log's
+  segment/retention/corrupt counts plus its side-journal line counts
+  (`offsetEntries` / `dedupEntries` / `publishDedupEntries`, the
+  totals that drive each journal's compaction trigger; subscriber
+  dedup journals to the child log, while offset commits and
+  publish-dedup claims journal to the root log, whose same three
+  counts sit on the root `durableLog` row); Prometheus
   exposition adds `eventbus_namespace_published_messages_total{namespace}`
   and `eventbus_namespace_subscribers{namespace}`. Both are omitted
   entirely when no namespace is registered, so a namespace-free bus is

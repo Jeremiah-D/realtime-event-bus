@@ -79,6 +79,9 @@ const segmentCounts = (log: DurableTopicLog) => {
     corruptSegments: s.corruptSegments,
     corruptArchives: s.corruptArchives,
     corruptLines: s.corruptLines,
+    offsetEntries: s.offsetEntries,
+    dedupEntries: s.dedupEntries,
+    publishDedupEntries: s.publishDedupEntries,
   };
 };
 
@@ -94,6 +97,9 @@ const rowSegmentCounts = (row: NonNullable<NonNullable<BusStats['durableLog']>['
   corruptSegments: row.corruptSegments,
   corruptArchives: row.corruptArchives,
   corruptLines: row.corruptLines,
+  offsetEntries: row.offsetEntries,
+  dedupEntries: row.dedupEntries,
+  publishDedupEntries: row.publishDedupEntries,
 });
 
 const ZERO_ROW = {
@@ -112,6 +118,9 @@ const ZERO_ROW = {
   corruptSegments: 0,
   corruptArchives: 0,
   corruptLines: 0,
+  offsetEntries: 0,
+  dedupEntries: 0,
+  publishDedupEntries: 0,
 };
 
 /** Appends 5 records to a log, then waits for the archive pass to seal the segment. */
@@ -201,10 +210,13 @@ test('the snapshot carries only count keys — no endpoints, secrets, or client 
     'corruptArchives',
     'corruptLines',
     'corruptSegments',
+    'dedupEntries',
     'entries',
     'keyTtlEvicted',
     'offloadFailed',
     'offloadUploaded',
+    'offsetEntries',
+    'publishDedupEntries',
     'retentionEvicted',
     's3ReadbackBytes',
     's3ReadbackCacheHits',
