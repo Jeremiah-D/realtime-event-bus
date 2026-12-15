@@ -83,6 +83,34 @@ export interface PersistenceWriteErrorsInput {
   offsetStoreWriteErrors: number;
 }
 
+/**
+ * Best-effort OTLP export failure counters (EB-642), copied from
+ * `getStats().otlp` / `getStats().otlpMetrics`. Counts only — never
+ * the endpoint, service name, or headers, so a health report cannot
+ * leak collector configuration. Each lane is present only when that
+ * exporter is configured.
+ */
+export interface OtlpExportInput {
+  spans?: {
+    /** Spans dropped because their export POST failed (never retried). */
+    failedSpans: number;
+    /** Spans dropped because the buffer was full (drop-oldest). */
+    droppedSpans: number;
+    /** Spans currently buffered, awaiting flush. Evidence only. */
+    bufferedSpans: number;
+    /** Spans successfully POSTed. Evidence only. */
+    exportedSpans?: number;
+  };
+  metrics?: {
+    /** Export POSTs dropped because the collector was unreachable. */
+    failedExports: number;
+    /** Epoch ms of the last successful export; 0 when never. Evidence only. */
+    lastExportAtMs: number;
+    /** Metric data points successfully POSTed. Evidence only. */
+    exportedMetrics?: number;
+  };
+}
+
 /** One reliable subscriber's current dead-letter queue occupancy. */
 export interface DlqBacklogInput {
   subscriberId: string;
@@ -190,6 +218,13 @@ export interface DoctorInput {
    * like all four counters at zero.
    */
   persistenceWriteErrors?: PersistenceWriteErrorsInput;
+  /**
+   * Best-effort OTLP span/metrics export failure counters (EB-642).
+   * Absent on snapshots taken before EB-642 wired them through —
+   * treated exactly like "neither exporter configured"; the two cases
+   * are indistinguishable from the snapshot alone.
+   */
+  otlpExport?: OtlpExportInput;
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -921,6 +956,89 @@ function checkPersistenceWriteErrors(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkOtlpExportFailures(input: DoctorInput): HealthCheck {
+  // EB-642: both telemetry exporters are deliberately best-effort —
+  // the span exporter (EB-105) drops a batch whose POST failed and
+  // drop-oldests a full buffer, the metrics exporter (EB-370) drops
+  // a snapshot whose POST failed; neither retries, so a collector
+  // outage or an expired credential manifests only as rising
+  // counters in getStats(). Those counters never reached the
+  // doctor, so observability could silently disappear entirely
+  // while exportBusHealth() still reported healthy. Same family as
+  // EB-637: any cumulative failure count above zero warns, per
+  // lane, and does not auto-clear. bufferedSpans is evidence only —
+  // spans awaiting the next flush are normal, not a fault — and no
+  // staleness threshold is invented for lastExportAtMs.
+  const spans = input.otlpExport?.spans;
+  const metrics = input.otlpExport?.metrics;
+  if (spans === undefined && metrics === undefined) {
+    return {
+      name: 'otlp-export-failures',
+      status: 'pass',
+      detail:
+        'no OTLP export failures: neither span nor metrics export is configured (or the snapshot predates EB-642; the two are indistinguishable)',
+      suggestion: 'none',
+    };
+  }
+  const failedSpans = spans?.failedSpans ?? 0;
+  const droppedSpans = spans?.droppedSpans ?? 0;
+  const failedExports = metrics?.failedExports ?? 0;
+  if (failedSpans === 0 && droppedSpans === 0 && failedExports === 0) {
+    const parts: string[] = [];
+    if (spans !== undefined) {
+      parts.push(
+        `span export 0 failed, 0 dropped (${spans.bufferedSpans} buffered)`,
+      );
+    }
+    if (metrics !== undefined) {
+      parts.push('metrics export 0 failed export(s)');
+    }
+    return {
+      name: 'otlp-export-failures',
+      status: 'pass',
+      detail: `no OTLP export failures: ${parts.join('; ')}`,
+      suggestion: 'none',
+    };
+  }
+  const evidence: string[] = [];
+  const compare: string[] = [];
+  if (spans !== undefined && (failedSpans > 0 || droppedSpans > 0)) {
+    const spanParts: string[] = [];
+    if (failedSpans > 0) {
+      spanParts.push(`${failedSpans} span(s) dropped after failed export POST(s)`);
+    }
+    if (droppedSpans > 0) {
+      spanParts.push(`${droppedSpans} span(s) dropped from a full buffer`);
+    }
+    spanParts.push(`${spans.bufferedSpans} span(s) currently buffered`);
+    if (spans.exportedSpans !== undefined) {
+      spanParts.push(`${spans.exportedSpans} span(s) exported since start`);
+    }
+    evidence.push(`span export: ${spanParts.join(', ')}`);
+    compare.push('getStats().otlp');
+  }
+  if (metrics !== undefined && failedExports > 0) {
+    const lastExport =
+      metrics.lastExportAtMs > 0
+        ? `last successful export at ${metrics.lastExportAtMs}ms`
+        : 'never exported successfully';
+    const exported =
+      metrics.exportedMetrics !== undefined
+        ? `, ${metrics.exportedMetrics} metric data point(s) exported since start`
+        : '';
+    evidence.push(
+      `metrics export: ${failedExports} failed export(s) dropped, ${lastExport}${exported}`,
+    );
+    compare.push('getStats().otlpMetrics');
+  }
+  return {
+    name: 'otlp-export-failures',
+    status: 'warn',
+    detail: `OTLP export failures since start: ${evidence.join('; ')}`,
+    suggestion: `check collector reachability, credentials, and endpoint configuration (failed exports are dropped, never retried) and compare ${compare.join(' and ')}`,
+  };
+}
+
 function checkPartitionCoverage(input: DoctorInput): HealthCheck {
   // EB-101 asks for a "quorum" check. This bus has no quorum concept at
   // all (verified: the word "quorum" appears nowhere in src/) — there is
@@ -979,6 +1097,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkConnectivity(input),
     checkDurableLog(input),
     checkPersistenceWriteErrors(input),
+    checkOtlpExportFailures(input),
     checkPartitionCoverage(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')

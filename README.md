@@ -8069,6 +8069,15 @@ Checks, in order:
   trace-archive journal (EB-167) write errors, trace-archive corrupt
   lines skipped on recovery, and external offset-store (EB-114) write
   errors (committed offsets are memory-only until the store recovers).
+- `otlp-export-failures` — the best-effort OTLP exporters warn on any
+  failure since start: spans dropped after a failed export POST or
+  from a full buffer (EB-105), and metrics export POSTs dropped
+  (EB-370); neither exporter retries, so a dead collector or expired
+  credential otherwise only shows as rising counters. Buffered spans
+  awaiting flush are evidence, never the criterion. An absent lane
+  means that exporter is not configured (or the snapshot predates
+  EB-642; the two are indistinguishable), and the report carries
+  counters only — never the endpoint or headers.
 - `partition-coverage` — partitioned consumer groups (EB-90) with
   fewer live members than configured partitions warn. Note: this bus
   has no quorum concept (the word "quorum" appears nowhere in the

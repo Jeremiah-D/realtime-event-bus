@@ -82559,6 +82559,28 @@ export class EventBus {
         traceArchiveCorruptLines: stats.traceArchiveCorruptLines,
         offsetStoreWriteErrors: stats.offsetStoreWriteErrors,
       },
+      // EB-642: counters only — endpoint/serviceName/headers stay
+      // out of the snapshot so the health report cannot leak
+      // collector configuration.
+      otlpExport: {
+        spans:
+          stats.otlp === undefined
+            ? undefined
+            : {
+                failedSpans: stats.otlp.failedSpans,
+                droppedSpans: stats.otlp.droppedSpans,
+                bufferedSpans: stats.otlp.bufferedSpans,
+                exportedSpans: stats.otlp.exportedSpans,
+              },
+        metrics:
+          stats.otlpMetrics === undefined
+            ? undefined
+            : {
+                failedExports: stats.otlpMetrics.failedExports,
+                lastExportAtMs: stats.otlpMetrics.lastExportAtMs,
+                exportedMetrics: stats.otlpMetrics.exportedMetrics,
+              },
+      },
     };
   }
 
