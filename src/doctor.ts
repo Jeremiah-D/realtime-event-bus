@@ -142,6 +142,11 @@ export interface DoctorInput {
    * like "no topics paused".
    */
   pausedTopics?: BusStats['pausedTopics'];
+  /**
+   * Live maintenance-mode state (EB-158). Absent on snapshots taken
+   * before EB-638 wired it through — treated exactly like inactive.
+   */
+  maintenance?: BusStats['maintenance'];
   durableLog?: BusStats['durableLog'];
   /**
    * Best-effort persistence failure counters (EB-637). Absent on
@@ -546,6 +551,32 @@ function checkPausedTopics(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkMaintenance(input: DoctorInput): HealthCheck {
+  const maintenance = input.maintenance;
+  // EB-638: grade on the live flag only. Maintenance refuses every
+  // fresh publish bus-wide, so a forgotten window fails like a
+  // shed-mode topic pause — only wider. The cumulative
+  // `rejectedMessages` counter is evidence in the detail, never the
+  // criterion (the EB-622 trips rule): a window that already exited
+  // must not fail forever for the publishes it shed while intended.
+  if (maintenance === undefined || !maintenance.active) {
+    const rejected = maintenance?.rejectedMessages ?? 0;
+    return {
+      name: 'maintenance-mode',
+      status: 'pass',
+      detail: `maintenance mode inactive: fresh publishes are admitted normally (${rejected} publish(es) shed by maintenance since start)`,
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'maintenance-mode',
+    status: 'fail',
+    detail: `maintenance mode ACTIVE${maintenance.reason !== undefined ? `: reason "${maintenance.reason}"` : ''}: all fresh publishes are being rejected (${maintenance.rejectedMessages} shed since start)`,
+    suggestion:
+      'if the maintenance window is over, exitMaintenance() to admit publishes again; if it is intended, compare getStats().maintenance and watch rejectedMessages',
+  };
+}
+
 function checkDurableLog(input: DoctorInput): HealthCheck {
   const log = input.durableLog;
   if (log === undefined) {
@@ -771,6 +802,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkTenantQuotas(input),
     checkCircuitBreakers(input),
     checkPausedTopics(input),
+    checkMaintenance(input),
     checkDurableLog(input),
     checkPersistenceWriteErrors(input),
     checkPartitionCoverage(input),

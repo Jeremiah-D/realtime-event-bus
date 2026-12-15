@@ -82462,6 +82462,7 @@ export class EventBus {
       namespaceQuotas: stats.namespaceQuotas,
       circuitBreakers: stats.circuitBreakers,
       pausedTopics: stats.pausedTopics,
+      maintenance: stats.maintenance,
       durableLog: stats.durableLog,
       persistenceWriteErrors: {
         publishAuditWriteErrors: stats.publishAuditWriteErrors,

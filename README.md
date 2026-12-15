@@ -8040,6 +8040,10 @@ Checks, in order:
 - `paused-topics` — an active topic-pause rule (EB-88) in shed mode
   fails (publishes are being rejected), as does a queue-mode rule at
   its buffer bound; a queue-mode rule holding publishes warns.
+- `maintenance-mode` — an active maintenance window (EB-158) fails:
+  every fresh publish is being rejected bus-wide until
+  `exitMaintenance()`; graded on the live flag only, with the
+  cumulative shed count as evidence, never the criterion.
 - `durable-log` — corrupt segments/archives isolated by checksum
   (EB-94 sidecar) fail; malformed lines skipped during recovery warn.
 - `persistence-write-errors` — the best-effort persistence lanes warn
