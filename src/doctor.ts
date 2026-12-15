@@ -172,6 +172,17 @@ export interface DoctorInput {
    * deliberate pause is not a fault.
    */
   subscriberDeliveryPauses?: SubscriberDeliveryPauseInput[];
+  /**
+   * Live cluster / bridge connectivity (EB-641), copied from the same
+   * `getStats()` snapshot: the cluster row (absent when not joined to
+   * a hub) and the bridge transport health. Absent on snapshots taken
+   * before EB-641 wired it through — treated exactly like "not joined
+   * and bridge monitoring disabled".
+   */
+  connectivity?: {
+    cluster?: BusStats['cluster'];
+    bridgeHealth?: BusStats['bridge']['health'];
+  };
   durableLog?: BusStats['durableLog'];
   /**
    * Best-effort persistence failure counters (EB-637). Absent on
@@ -677,6 +688,67 @@ function checkSubscriberDeliveryPauses(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkConnectivity(input: DoctorInput): HealthCheck {
+  const cluster = input.connectivity?.cluster;
+  const bridgeHealth = input.connectivity?.bridgeHealth;
+  // EB-641: two live connectivity faults never reached the doctor —
+  // a cluster link that connected then dropped (the bus serves
+  // local-only on cached routes) and an unhealthy bridge transport
+  // (outbound mirroring paused). Grade on the live state only:
+  // `cluster.degraded` (connected once, now dropped) and bridge
+  // `state === 'unhealthy'` warn; a cluster link that has not
+  // connected yet (initial join, not degraded) and a healthy bridge
+  // with a nonzero consecutive-failure count still pass. Cumulative
+  // forwardErrors / receiveDropped are evidence in the detail, never
+  // the criterion (the EB-622 trips rule). Warn, never fail: local
+  // delivery continues in both faults, unlike maintenance refusing
+  // every fresh publish.
+  const clusterDegraded = cluster?.degraded === true;
+  const bridgeUnhealthy = bridgeHealth?.state === 'unhealthy';
+  if (!clusterDegraded && !bridgeUnhealthy) {
+    const clusterPart =
+      cluster === undefined
+        ? 'not joined to a cluster hub'
+        : cluster.connected
+          ? `cluster node "${cluster.nodeId}" connected (${cluster.remoteMembers} remote member(s))`
+          : `cluster node "${cluster.nodeId}" not yet connected (initial join, not degraded)`;
+    const bridgePart =
+      bridgeHealth === undefined || bridgeHealth.state === 'disabled'
+        ? 'bridge health monitoring disabled'
+        : 'bridge transport healthy';
+    return {
+      name: 'cluster-bridge-connectivity',
+      status: 'pass',
+      detail: `connectivity healthy: ${clusterPart}; ${bridgePart}`,
+      suggestion: 'none',
+    };
+  }
+  const parts: string[] = [];
+  const suggestions: string[] = [];
+  if (clusterDegraded && cluster !== undefined) {
+    parts.push(
+      `cluster node "${cluster.nodeId}" DEGRADED: hub link dropped after connecting, serving local-only on cached routes (${cluster.remoteMembers} remote member(s) last known, ${cluster.forwardErrors} forward error(s), ${cluster.receiveDropped} receive drop(s) since start)`,
+    );
+    suggestions.push(
+      'check the hub transport and reconnect path for the cluster link and compare getStats().cluster',
+    );
+  }
+  if (bridgeUnhealthy && bridgeHealth !== undefined) {
+    parts.push(
+      `bridge transport UNHEALTHY: outbound mirroring paused (${bridgeHealth.consecutiveFailures} consecutive failure(s))`,
+    );
+    suggestions.push(
+      'check the bridge transport and its health probe and compare getStats().bridge.health',
+    );
+  }
+  return {
+    name: 'cluster-bridge-connectivity',
+    status: 'warn',
+    detail: parts.join('; '),
+    suggestion: suggestions.join('; '),
+  };
+}
+
 function checkDurableLog(input: DoctorInput): HealthCheck {
   const log = input.durableLog;
   if (log === undefined) {
@@ -904,6 +976,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkPausedTopics(input),
     checkMaintenance(input),
     checkSubscriberDeliveryPauses(input),
+    checkConnectivity(input),
     checkDurableLog(input),
     checkPersistenceWriteErrors(input),
     checkPartitionCoverage(input),

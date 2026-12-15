@@ -8056,6 +8056,12 @@ Checks, in order:
   (EB-197), or breaker-tripped (EB-215); messages queue behind the
   pause rather than being refused, and operator `pauseSubscriber`
   pauses are not graded.
+- `cluster-bridge-connectivity` — a cluster link that connected then
+  dropped (serving local-only on cached routes) warns, as does an
+  unhealthy bridge transport (EB-168, outbound mirroring paused);
+  graded on the live degraded/unhealthy state only, with cumulative
+  forward/receive counters as evidence, never the criterion. Local
+  delivery continues in both faults, so this warns rather than fails.
 - `durable-log` — corrupt segments/archives isolated by checksum
   (EB-94 sidecar) fail; malformed lines skipped during recovery warn.
 - `persistence-write-errors` — the best-effort persistence lanes warn

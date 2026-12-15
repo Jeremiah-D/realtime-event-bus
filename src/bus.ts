@@ -82551,6 +82551,7 @@ export class EventBus {
       pausedTopics: stats.pausedTopics,
       maintenance: stats.maintenance,
       subscriberDeliveryPauses,
+      connectivity: { cluster: stats.cluster, bridgeHealth: stats.bridge.health },
       durableLog: stats.durableLog,
       persistenceWriteErrors: {
         publishAuditWriteErrors: stats.publishAuditWriteErrors,
