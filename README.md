@@ -8044,6 +8044,11 @@ Checks, in order:
   every fresh publish is being rejected bus-wide until
   `exitMaintenance()`; graded on the live flag only, with the
   cumulative shed count as evidence, never the criterion.
+- `subscriber-delivery-pauses` — subscribers whose delivery is paused
+  by fault isolation warn: health-probe-degraded (EB-18), quarantined
+  (EB-197), or breaker-tripped (EB-215); messages queue behind the
+  pause rather than being refused, and operator `pauseSubscriber`
+  pauses are not graded.
 - `durable-log` — corrupt segments/archives isolated by checksum
   (EB-94 sidecar) fail; malformed lines skipped during recovery warn.
 - `persistence-write-errors` — the best-effort persistence lanes warn

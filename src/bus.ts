@@ -595,6 +595,7 @@ export type {
   HealthCheck,
   HealthStatus,
   PersistenceWriteErrorsInput,
+  SubscriberDeliveryPauseInput,
 } from './doctor.ts';
 export type {
   AutoRemediateOptions,
@@ -82423,7 +82424,40 @@ export class EventBus {
     const stats = this.getStats();
     const dlqBacklog: DoctorInput['dlqBacklog'] = [];
     const lagThresholdMs = new Map<string, number>();
+    const subscriberDeliveryPauses: NonNullable<DoctorInput['subscriberDeliveryPauses']> = [];
     for (const sub of this.subscribers.values()) {
+      // EB-639: fault-isolation delivery pauses, collected in
+      // subscription order in this same loop (no second getStats()
+      // pass). One subscriber can hold several pauses at once, so it
+      // contributes one row per kind. Operator `manuallyPaused` pauses
+      // are deliberately excluded — a deliberate pause is not a fault.
+      if (sub.health?.degraded === true) {
+        subscriberDeliveryPauses.push({
+          subscriberId: sub.id,
+          pattern: sub.pattern,
+          kind: 'degraded',
+          consecutiveFailures: sub.health.consecutiveFailures,
+          pendingMessages: sub.queue.size,
+        });
+      }
+      if (sub.faultIsolation?.quarantined === true) {
+        subscriberDeliveryPauses.push({
+          subscriberId: sub.id,
+          pattern: sub.pattern,
+          kind: 'quarantined',
+          consecutiveFailures: sub.faultIsolation.consecutiveErrors,
+          pendingMessages: sub.queue.size,
+        });
+      }
+      if (sub.breakerTripped === true) {
+        subscriberDeliveryPauses.push({
+          subscriberId: sub.id,
+          pattern: sub.pattern,
+          kind: 'breaker-tripped',
+          consecutiveFailures: sub.breakerConsecutiveFailures ?? 0,
+          pendingMessages: sub.queue.size,
+        });
+      }
       if (sub.deadLetter !== undefined) {
         dlqBacklog.push({
           subscriberId: sub.id,
@@ -82463,6 +82497,7 @@ export class EventBus {
       circuitBreakers: stats.circuitBreakers,
       pausedTopics: stats.pausedTopics,
       maintenance: stats.maintenance,
+      subscriberDeliveryPauses,
       durableLog: stats.durableLog,
       persistenceWriteErrors: {
         publishAuditWriteErrors: stats.publishAuditWriteErrors,

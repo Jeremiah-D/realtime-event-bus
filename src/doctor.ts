@@ -93,6 +93,23 @@ export interface DlqBacklogInput {
   maxEntries: number;
 }
 
+/** One subscriber whose delivery is paused by a fault-isolation mechanism (EB-639). */
+export interface SubscriberDeliveryPauseInput {
+  subscriberId: string;
+  pattern: string;
+  /**
+   * Which mechanism paused delivery: health-probe degradation (EB-18),
+   * handler fault-isolation quarantine (EB-197), or the subscriber-side
+   * auto circuit breaker (EB-215). One subscriber can hold several
+   * pauses at once, so it can appear once per kind.
+   */
+  kind: 'degraded' | 'quarantined' | 'breaker-tripped';
+  /** Consecutive handler failures that tripped the pause, when known. */
+  consecutiveFailures?: number;
+  /** Messages currently queued behind the pause, when known. */
+  pendingMessages?: number;
+}
+
 /**
  * The read-only snapshot `diagnoseBusHealth` folds into a report.
  * `EventBus.exportBusHealth()` builds this from `getStats()` and
@@ -147,6 +164,14 @@ export interface DoctorInput {
    * before EB-638 wired it through — treated exactly like inactive.
    */
   maintenance?: BusStats['maintenance'];
+  /**
+   * Subscribers whose delivery is currently paused by fault isolation
+   * (EB-639), in subscription order. Absent on snapshots taken before
+   * EB-639 wired it through — treated exactly like none paused.
+   * Operator `pauseSubscriber` pauses are deliberately excluded: a
+   * deliberate pause is not a fault.
+   */
+  subscriberDeliveryPauses?: SubscriberDeliveryPauseInput[];
   durableLog?: BusStats['durableLog'];
   /**
    * Best-effort persistence failure counters (EB-637). Absent on
@@ -577,6 +602,81 @@ function checkMaintenance(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkSubscriberDeliveryPauses(input: DoctorInput): HealthCheck {
+  const pauses = input.subscriberDeliveryPauses ?? [];
+  // EB-639: three fault-isolation mechanisms pause a subscriber's
+  // delivery — health-probe degradation (EB-18), fault-isolation
+  // quarantine (EB-197), and the subscriber breaker (EB-215) — and
+  // none of them reached the doctor, so a bus whose consumers were
+  // all quarantined still reported healthy until the lag check
+  // noticed the queueing after the fact. Grade on the live pause
+  // state only, no new threshold. Warn, never fail: unlike a
+  // shed-mode topic pause or maintenance, nothing is refused —
+  // messages queue behind the pause under the normal backpressure
+  // policy and deliver on resume. Operator `pauseSubscriber` pauses
+  // are excluded at snapshot assembly: a deliberate pause is not a
+  // fault and must not warn.
+  if (pauses.length === 0) {
+    return {
+      name: 'subscriber-delivery-pauses',
+      status: 'pass',
+      detail:
+        'no subscribers paused by fault isolation: no health-probe-degraded, quarantined, or breaker-tripped subscribers',
+      suggestion: 'none',
+    };
+  }
+  const describe = (row: SubscriberDeliveryPauseInput): string => {
+    const evidence: string[] = [];
+    if (row.consecutiveFailures !== undefined) {
+      evidence.push(`${row.consecutiveFailures} consecutive failure(s)`);
+    }
+    if (row.pendingMessages !== undefined) {
+      evidence.push(`${row.pendingMessages} pending message(s)`);
+    }
+    return `${row.subscriberId} (pattern "${row.pattern}")${evidence.length > 0 ? `: ${evidence.join(', ')}` : ''}`;
+  };
+  const kinds: Array<{
+    kind: SubscriberDeliveryPauseInput['kind'];
+    label: string;
+    recovery: string;
+  }> = [
+    {
+      kind: 'degraded',
+      label: 'health-probe-degraded',
+      recovery:
+        'resume(subId) the health-probe-degraded subscriber(s) once the handler is fixed (or wait for an armed auto-resume cooldown)',
+    },
+    {
+      kind: 'quarantined',
+      label: 'quarantined',
+      recovery:
+        'resumeQuarantined(subId) the quarantined subscriber(s) once the fault is fixed',
+    },
+    {
+      kind: 'breaker-tripped',
+      label: 'breaker-tripped',
+      recovery:
+        'resumeSubscriber(subId) the breaker-tripped subscriber(s) once the handler is healthy',
+    },
+  ];
+  const parts: string[] = [];
+  const recoveries: string[] = [];
+  for (const { kind, label, recovery } of kinds) {
+    const rows = pauses.filter((row) => row.kind === kind);
+    if (rows.length === 0) continue;
+    parts.push(
+      `${rows.length} ${label} subscriber(s) (delivery paused, messages queueing): ${rows.map(describe).join('; ')}`,
+    );
+    recoveries.push(recovery);
+  }
+  return {
+    name: 'subscriber-delivery-pauses',
+    status: 'warn',
+    detail: parts.join('; '),
+    suggestion: `${recoveries.join('; ')}; compare getStats().degradedSubscribers, getStats().quarantinedSubscribers, and getStats().subscriberBreaker.tripped`,
+  };
+}
+
 function checkDurableLog(input: DoctorInput): HealthCheck {
   const log = input.durableLog;
   if (log === undefined) {
@@ -803,6 +903,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkCircuitBreakers(input),
     checkPausedTopics(input),
     checkMaintenance(input),
+    checkSubscriberDeliveryPauses(input),
     checkDurableLog(input),
     checkPersistenceWriteErrors(input),
     checkPartitionCoverage(input),
