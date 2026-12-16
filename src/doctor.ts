@@ -255,6 +255,19 @@ export interface DoctorInput {
     byTopic: Array<{ topic: string; failures: number }>;
   };
   /**
+   * Schema migration failures (EB-649): the global
+   * `getStats().migrationFailures` total plus the per-topic rows
+   * (`TopicStats.migrationFailures`) that are above zero. Live stats
+   * always carry the total (zero when no `schemaVersion` subscriber
+   * has dropped a message for want of a migration path), so absent
+   * means only an old snapshot. Counts and topic names only: never
+   * message payloads.
+   */
+  migrationFailures?: {
+    total: number;
+    byTopic: Array<{ topic: string; failures: number }>;
+  };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -1229,6 +1242,60 @@ function checkSignatureFailures(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkMigrationFailures(input: DoctorInput): HealthCheck {
+  // EB-649: a `schemaVersion` subscriber (EB-186) silently drops
+  // every message whose write version cannot reach its declared
+  // version — a missing migration hop or a throwing transform — and
+  // the message never enters its queue. Those drops were counted in
+  // getStats() and exported to Prometheus, but never reached the
+  // doctor, so a publisher schema bump with a gap in the migration
+  // chain left exportBusHealth() reporting healthy while older
+  // subscribers lost messages (surfacing downstream only as
+  // sequence gaps). Same cumulative family as EB-646: any total
+  // above zero warns and does not auto-clear — even a handful means
+  // the chain has a hole, so there is no threshold — and it never
+  // fails: the bus itself is serving, only unmigratable deliveries
+  // are dropped. Detail lists the worst topics first, truncated
+  // like checkSignatureFailures. Counts and topic names only —
+  // never payloads.
+  const migrationFailures = input.migrationFailures;
+  if (migrationFailures === undefined) {
+    return {
+      name: 'migration-failures',
+      status: 'pass',
+      detail:
+        'no schema migration failures: no counters in this snapshot (it predates EB-649; live stats always carry them, zero when no schemaVersion subscriber has dropped a message)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = migrationFailures;
+  if (total === 0) {
+    return {
+      name: 'migration-failures',
+      status: 'pass',
+      detail:
+        'no schema migration failures: 0 message(s) dropped for schemaVersion subscribers since start',
+      suggestion: 'none',
+    };
+  }
+  const byTopic = migrationFailures.byTopic
+    .filter((row) => row.failures > 0)
+    .sort((a, b) => b.failures - a.failures || a.topic.localeCompare(b.topic));
+  const shown = byTopic.slice(0, 5);
+  const parts = shown.map((row) => `topic "${row.topic}": ${row.failures} failure(s)`);
+  const topicDetail =
+    parts.length === 0
+      ? ''
+      : `${byTopic.length > shown.length ? ` (showing ${shown.length} of ${byTopic.length} topic(s))` : ''}: ${parts.join('; ')}`;
+  return {
+    name: 'migration-failures',
+    status: 'warn',
+    detail: `schema migration failures since start: ${total} message(s) dropped for schemaVersion subscribers — no migration path reached the declared schema version (missing hop or throwing transform), so those messages never entered the subscribers' queues${topicDetail}`,
+    suggestion:
+      'check the schema migration chain for the listed topics (setSchemaMigration hops between the published and declared schema versions) and compare getStats().migrationFailures',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -1392,6 +1459,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkOtlpExportFailures(input),
     checkOpsAlertFailures(input),
     checkSignatureFailures(input),
+    checkMigrationFailures(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

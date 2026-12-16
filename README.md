@@ -8104,6 +8104,15 @@ Checks, in order:
   a handful during a key rotation is worth a look) and never a
   failure; the detail lists the worst topics first, truncated, and
   carries counts and topic names only — never keys or payloads.
+- `migration-failures` — messages dropped for `schemaVersion`
+  subscribers (EB-186) because no migration path reached the
+  declared schema version (a missing hop or a throwing transform)
+  warn on any count since start: a publisher schema bump with a gap
+  in the migration chain otherwise drops messages for older
+  subscribers silently while the bus reports healthy. Cumulative,
+  with no threshold and never a failure; the detail lists the worst
+  topics first, truncated, and carries counts and topic names only
+  — never payloads.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

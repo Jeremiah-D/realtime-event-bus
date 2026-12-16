@@ -82590,6 +82590,14 @@ export class EventBus {
           .filter((row) => row.signatureFailures > 0)
           .map((row) => ({ topic: row.topic, failures: row.signatureFailures })),
       },
+      // EB-649: total plus per-topic rows above zero — counts and
+      // topic names only, never payloads.
+      migrationFailures: {
+        total: stats.migrationFailures,
+        byTopic: stats.topics
+          .filter((row) => row.migrationFailures > 0)
+          .map((row) => ({ topic: row.topic, failures: row.migrationFailures })),
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

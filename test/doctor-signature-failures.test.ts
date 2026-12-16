@@ -150,12 +150,12 @@ test('total above zero with no per-topic rows still warns on the total', () => {
 test('the check sits after ops-alert-failures in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 21);
+  assert.equal(names.length, 22);
   assert.equal(
     names.indexOf('signature-failures'),
     names.indexOf('ops-alert-failures') + 1,
   );
-  assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('signature-failures') + 1);
+  assert.equal(names.indexOf('migration-failures'), names.indexOf('signature-failures') + 1);
 });
 
 test('bus integration: unverifiable message drops, doctor warns degraded', async () => {
