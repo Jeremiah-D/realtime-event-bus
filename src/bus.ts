@@ -55567,6 +55567,22 @@ export class EventBus {
   }
 
   /**
+   * Returns the autoscale thresholds currently in effect (EB-647):
+   * the constructor-resolved values as revised by any
+   * `setAutoscaleThresholds` calls since. Always a complete
+   * `ResolvedAutoscaleThresholds` — never `undefined`, because the
+   * constructor resolves defaults up front. The result is a copy
+   * (all four fields are scalars, so a shallow copy fully isolates
+   * it): mutating it does not affect the bus. This is the audit
+   * read-back for the runtime-adjustable thresholds — after an
+   * operator revises them, this is how they confirm what
+   * `getScalingSignal()` is actually judging against.
+   */
+  getAutoscaleThresholds(): ResolvedAutoscaleThresholds {
+    return { ...this.autoscaleThresholds };
+  }
+
+  /**
    * Computes the advisory consumer-lag autoscale signal (EB-192, see
    * `src/autoscale.ts`) — a pure recommendation, never an action. The
    * bus never scales anything itself; an operator or HPA consumes this

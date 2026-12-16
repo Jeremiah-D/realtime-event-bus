@@ -264,6 +264,116 @@ test('setAutoscaleThresholds adjusts the signal at runtime', async () => {
   assert.equal(bus.getScalingSignal('t', sub.id).signal, 'scale_up');
 });
 
+test('getAutoscaleThresholds reads back the resolved defaults', () => {
+  const bus = new EventBus();
+  assert.deepEqual(bus.getAutoscaleThresholds(), {
+    lagThresholdMs: 1000,
+    rateThreshold: 1,
+    idleLagMs: 10,
+    idleRate: 0.1,
+  });
+});
+
+test('getAutoscaleThresholds reflects partial constructor config', () => {
+  const bus = new EventBus({ autoscale: { lagThresholdMs: 250, idleRate: 2 } });
+  assert.deepEqual(bus.getAutoscaleThresholds(), {
+    lagThresholdMs: 250,
+    rateThreshold: 1,
+    idleLagMs: 10,
+    idleRate: 2,
+  });
+});
+
+test('getAutoscaleThresholds reflects merged runtime revisions', () => {
+  const bus = new EventBus({ autoscale: { lagThresholdMs: 250 } });
+  bus.setAutoscaleThresholds({ rateThreshold: 5 });
+  assert.deepEqual(bus.getAutoscaleThresholds(), {
+    lagThresholdMs: 250,
+    rateThreshold: 5,
+    idleLagMs: 10,
+    idleRate: 0.1,
+  });
+  bus.setAutoscaleThresholds({ idleLagMs: 20, idleRate: 0.5 });
+  assert.deepEqual(bus.getAutoscaleThresholds(), {
+    lagThresholdMs: 250,
+    rateThreshold: 5,
+    idleLagMs: 20,
+    idleRate: 0.5,
+  });
+});
+
+test('getAutoscaleThresholds is unchanged after a rejected revision', () => {
+  const bus = new EventBus();
+  bus.setAutoscaleThresholds({ lagThresholdMs: 2000 });
+  assert.throws(() => bus.setAutoscaleThresholds({ lagThresholdMs: -5 }), RangeError);
+  assert.throws(() => bus.setAutoscaleThresholds({ idleLagMs: 5000 }), RangeError);
+  assert.deepEqual(bus.getAutoscaleThresholds(), {
+    lagThresholdMs: 2000,
+    rateThreshold: 1,
+    idleLagMs: 10,
+    idleRate: 0.1,
+  });
+});
+
+test('mutating the getAutoscaleThresholds copy does not affect the bus', async () => {
+  const clock = controllableClock();
+  const bus = new EventBus({ now: clock.now });
+  const sub = bus.subscribe('t', () => {}, { lagMonitor: true, queueSize: 200 });
+  for (let i = 0; i < 120; i++) bus.publish('t', i);
+  clock.nowMs = 61_000;
+  await flush();
+  assert.equal(bus.getScalingSignal('t', sub.id).signal, 'scale_up');
+
+  const copy = bus.getAutoscaleThresholds();
+  copy.lagThresholdMs = 120_000;
+  copy.rateThreshold = 999;
+  // Neither the read-back nor the signal judging against it moved.
+  assert.equal(bus.getAutoscaleThresholds().lagThresholdMs, 1000);
+  assert.equal(bus.getAutoscaleThresholds().rateThreshold, 1);
+  assert.equal(bus.getScalingSignal('t', sub.id).signal, 'scale_up');
+  // Each call returns a fresh object.
+  assert.notEqual(bus.getAutoscaleThresholds(), bus.getAutoscaleThresholds());
+});
+
+test('getAutoscaleThresholds agrees with the getScalingSignal criteria', async () => {
+  const clock = controllableClock();
+  const bus = new EventBus({ now: clock.now });
+  const sub = bus.subscribe('t', () => {}, { lagMonitor: true, queueSize: 200 });
+  for (let i = 0; i < 120; i++) bus.publish('t', i);
+  clock.nowMs = 61_000;
+  await flush();
+
+  // The observed p99 sits between the two lag thresholds, so the
+  // signal must flip exactly when the read-back crosses it.
+  const observed = bus.getScalingSignal('t', sub.id).lagP99Ms;
+  assert.equal(observed, 60_000);
+  assert.ok(bus.getAutoscaleThresholds().lagThresholdMs < (observed as number));
+  assert.equal(bus.getScalingSignal('t', sub.id).signal, 'scale_up');
+
+  bus.setAutoscaleThresholds({ lagThresholdMs: 120_000 });
+  assert.ok(bus.getAutoscaleThresholds().lagThresholdMs > (observed as number));
+  assert.equal(bus.getScalingSignal('t', sub.id).signal, 'hold');
+});
+
+test('getAutoscaleThresholds is unchanged by an empty revision', () => {
+  const bus = new EventBus({ autoscale: { lagThresholdMs: 300 } });
+  bus.setAutoscaleThresholds({});
+  assert.deepEqual(bus.getAutoscaleThresholds(), {
+    lagThresholdMs: 300,
+    rateThreshold: 1,
+    idleLagMs: 10,
+    idleRate: 0.1,
+  });
+});
+
+test('getAutoscaleThresholds is per-bus, not shared state', () => {
+  const a = new EventBus();
+  const b = new EventBus();
+  a.setAutoscaleThresholds({ lagThresholdMs: 4000 });
+  assert.equal(a.getAutoscaleThresholds().lagThresholdMs, 4000);
+  assert.equal(b.getAutoscaleThresholds().lagThresholdMs, 1000);
+});
+
 test('renderPrometheus exposes the autoscale signal gauge', async () => {
   const clock = controllableClock();
   const bus = new EventBus({ now: clock.now });

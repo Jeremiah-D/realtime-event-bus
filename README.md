@@ -7592,7 +7592,10 @@ Thresholds are configured via `EventBusOptions.autoscale` (invalid
 values throw `RangeError` at construction) and adjustable at runtime
 with `bus.setAutoscaleThresholds(partial)`, which merges over the
 current thresholds and validates the result — following the
-`setGroupLagThreshold` convention.
+`setGroupLagThreshold` convention. `bus.getAutoscaleThresholds()`
+reads back the thresholds currently in effect (constructor-resolved
+values as revised at runtime) as an isolated copy, so an operator
+can audit what the signal is judging against after a revision.
 
 Prometheus exposition: pass rows to `renderPrometheus` to emit
 `eventbus_autoscale_signal{subscriber,topic}` — encoded `1` =
