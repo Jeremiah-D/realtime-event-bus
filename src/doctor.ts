@@ -241,6 +241,13 @@ export interface DoctorInput {
    * never the sink, secret, or key id.
    */
   opsAlert?: BusStats['opsAlert'];
+  /**
+   * Transactional outbox relay state (EB-645), copied from the
+   * `getStats()` outbox fields. Live stats always carry them (all
+   * zero when no relay is attached), so absent means only an old
+   * snapshot. Counts only: never record payloads.
+   */
+  outbox?: { pending: number; lagMs: number; cursor: number; relayed: number };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -261,6 +268,14 @@ export interface DoctorOptions {
    * diagnosis.
    */
   lagWatermarkDefaultMs?: number;
+  /**
+   * Oldest-unrelayed outbox record age (ms) above which a relay with
+   * pending records warns. Default 30000: the relay defines no stall
+   * threshold of its own (a climbing lag with a stuck cursor is the
+   * documented stall signal), so the doctor owns the default, at the
+   * same magnitude as `lagWatermarkDefaultMs`.
+   */
+  outboxLagWarnMs?: number;
 }
 
 /**
@@ -274,6 +289,12 @@ export const DEFAULT_SLOW_SUBSCRIBER_P99_MS = 1000;
  * own configured threshold. See `DoctorOptions.lagWatermarkDefaultMs`.
  */
 export const DEFAULT_LAG_WATERMARK_MS = 30_000;
+
+/**
+ * Default oldest-unrelayed outbox age (ms) flagging a stalled relay.
+ * See `DoctorOptions.outboxLagWarnMs`.
+ */
+export const DEFAULT_OUTBOX_LAG_WARN_MS = 30_000;
 
 /** A DLQ is "nearly full" at this occupancy fraction — eviction is imminent. */
 const DLQ_NEAR_FULL_FRACTION = 0.9;
@@ -1129,6 +1150,60 @@ function checkOpsAlertFailures(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkOutboxRelayLag(
+  input: DoctorInput,
+  opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
+): HealthCheck {
+  // EB-645: the transactional outbox relay (EB-102) is the
+  // dual-write safety net — records committed with the business
+  // transaction must reach subscribers exactly once. Its stall
+  // signal (climbing outboxLagMs with a stuck cursor = wedged on a
+  // poison record) lived only in getStats() and the Prometheus
+  // series, so a wedged relay still left exportBusHealth()
+  // reporting healthy while committed events silently never
+  // arrived. Live-state grading (the EB-643 family), never
+  // cumulative: pending records whose oldest age exceeds the
+  // threshold warn, and the check self-clears once the relay
+  // drains. Pending count alone never warns — a bulk backlog that
+  // is draining is legitimate — and cursor/relayed are evidence in
+  // the detail, never the criterion. Warn, never fail: the bus
+  // itself still serves live publishes; only relayed records stall.
+  const outbox = input.outbox;
+  if (outbox === undefined) {
+    return {
+      name: 'outbox-relay-lag',
+      status: 'pass',
+      detail:
+        'no outbox relay lag: no counters in this snapshot (it predates EB-645; live stats always carry them, all zero when no relay is attached)',
+      suggestion: 'none',
+    };
+  }
+  const { pending, lagMs, cursor, relayed } = outbox;
+  if (pending === 0) {
+    return {
+      name: 'outbox-relay-lag',
+      status: 'pass',
+      detail: `no outbox relay lag: 0 pending record(s), lag ${fmt(lagMs)}ms, cursor ${cursor}, ${relayed} relayed since attach`,
+      suggestion: 'none',
+    };
+  }
+  if (lagMs <= opts.outboxLagWarnMs) {
+    return {
+      name: 'outbox-relay-lag',
+      status: 'pass',
+      detail: `outbox relay draining: ${pending} pending record(s), oldest lag ${fmt(lagMs)}ms within ${opts.outboxLagWarnMs}ms threshold (cursor ${cursor}, ${relayed} relayed since attach)`,
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'outbox-relay-lag',
+    status: 'warn',
+    detail: `outbox relay lag: ${pending} pending record(s), oldest lag ${fmt(lagMs)}ms over ${opts.outboxLagWarnMs}ms threshold (cursor ${cursor}, ${relayed} relayed since attach) — the relay may be wedged on a poison record and committed events are not reaching subscribers`,
+    suggestion:
+      'inspect the oldest pending outbox record for a poison payload and check the relay onRelayError hook; compare getStats().outboxPending and getStats().outboxLagMs',
+  };
+}
+
 function checkPartitionCoverage(input: DoctorInput): HealthCheck {
   // EB-101 asks for a "quorum" check. This bus has no quorum concept at
   // all (verified: the word "quorum" appears nowhere in src/) — there is
@@ -1171,6 +1246,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
   const opts = {
     slowSubscriberP99Ms: options?.slowSubscriberP99Ms ?? DEFAULT_SLOW_SUBSCRIBER_P99_MS,
     lagWatermarkDefaultMs: options?.lagWatermarkDefaultMs ?? DEFAULT_LAG_WATERMARK_MS,
+    outboxLagWarnMs: options?.outboxLagWarnMs ?? DEFAULT_OUTBOX_LAG_WARN_MS,
   };
   const checks: HealthCheck[] = [
     checkSlowSubscribers(input, opts),
@@ -1190,6 +1266,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkPersistenceWriteErrors(input),
     checkOtlpExportFailures(input),
     checkOpsAlertFailures(input),
+    checkOutboxRelayLag(input, opts),
     checkPartitionCoverage(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')

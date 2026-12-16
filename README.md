@@ -8093,6 +8093,14 @@ Checks, in order:
   are evidence only (suppressed above zero alone means the dedup
   window is working), and the report carries counters only — never
   the sink, secret, or key id.
+- `outbox-relay-lag` — the transactional outbox relay (EB-102)
+  warns when pending records' oldest age exceeds
+  `outboxLagWarnMs` (default 30000): a climbing lag with a stuck
+  cursor means the relay is wedged on a poison record and committed
+  events are not reaching subscribers. Graded on the live pending
+  lag only — a draining bulk backlog passes, cursor/relayed counts
+  are evidence, never the criterion — so it self-clears once the
+  relay drains.
 - `partition-coverage` — partitioned consumer groups (EB-90) with
   fewer live members than configured partitions warn. Note: this bus
   has no quorum concept (the word "quorum" appears nowhere in the
@@ -8100,8 +8108,8 @@ Checks, in order:
   coverage — partitions sharing consumers instead of dedicated owners —
   rather than an invented consensus layer.
 
-Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs })`
-overrides the two doctor-owned defaults; every other threshold is
+Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
+overrides the three doctor-owned defaults; every other threshold is
 reused from the module that owns it.
 
 ### Auto-remediation (EB-211)
