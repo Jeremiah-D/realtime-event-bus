@@ -201,6 +201,14 @@ export interface DoctorInput {
    */
   subscriberDeliveryPauses?: SubscriberDeliveryPauseInput[];
   /**
+   * Delivery-window gate state (EB-643), copied from
+   * `getStats().deliveryWindow` (aggregate across subscribers; the
+   * stats surface carries no per-subscriber rows). Absent on
+   * snapshots taken before EB-643 wired it through — treated exactly
+   * like all counters at zero.
+   */
+  deliveryWindow?: BusStats['deliveryWindow'];
+  /**
    * Live cluster / bridge connectivity (EB-641), copied from the same
    * `getStats()` snapshot: the cluster row (absent when not joined to
    * a hub) and the bridge transport health. Absent on snapshots taken
@@ -723,6 +731,40 @@ function checkSubscriberDeliveryPauses(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkDeliveryWindowOverlong(input: DoctorInput): HealthCheck {
+  const dw = input.deliveryWindow;
+  const held = dw?.heldMessages ?? 0;
+  const overlong = dw?.overlongMessages ?? 0;
+  const rejected = dw?.rejectedMessages ?? 0;
+  // EB-643: a delivery window (EB-230) whose oldest held message is
+  // past the subscriber's maxHoldMs refuses every new arrival
+  // fail-closed until the window opens — live traffic rejection the
+  // doctor never read, so the bus reported healthy while a
+  // subscriber was actively refusing. Fail, at the same level as a
+  // shed-mode paused topic or an open circuit breaker: publishes
+  // are being refused right now. No new threshold — maxHoldMs
+  // already defines "overlong". Held-but-not-overlong is the normal
+  // closed-window hold and passes. The cumulative rejectedMessages
+  // is evidence in the detail, never the criterion (the EB-622
+  // rule), so the check self-clears once the window opens and the
+  // hold flushes.
+  if (overlong === 0) {
+    return {
+      name: 'delivery-window-overlong',
+      status: 'pass',
+      detail: `no delivery-window holds past maxHoldMs: ${held} held message(s) behind closed windows, 0 overlong, ${rejected} rejected since start`,
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'delivery-window-overlong',
+    status: 'fail',
+    detail: `delivery-window max-hold exceeded: ${overlong} overlong held message(s) past maxHoldMs (${held} held total) — new arrivals are being refused fail-closed until the window opens (${rejected} rejected since start)`,
+    suggestion:
+      'widen the window or raise maxHoldMs via setDeliveryWindow(subId, ...) for the affected subscriber(s), or flushDeliveryWindows() to release the hold now; compare getStats().deliveryWindow',
+  };
+}
+
 function checkConnectivity(input: DoctorInput): HealthCheck {
   const cluster = input.connectivity?.cluster;
   const bridgeHealth = input.connectivity?.bridgeHealth;
@@ -1094,6 +1136,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkPausedTopics(input),
     checkMaintenance(input),
     checkSubscriberDeliveryPauses(input),
+    checkDeliveryWindowOverlong(input),
     checkConnectivity(input),
     checkDurableLog(input),
     checkPersistenceWriteErrors(input),

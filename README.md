@@ -8056,6 +8056,13 @@ Checks, in order:
   (EB-197), or breaker-tripped (EB-215); messages queue behind the
   pause rather than being refused, and operator `pauseSubscriber`
   pauses are not graded.
+- `delivery-window-overlong` — a delivery window (EB-230) whose
+  oldest held message is past the subscriber's `maxHoldMs` fails:
+  new arrivals are being refused fail-closed until the window
+  opens. Held-but-not-overlong is the normal closed-window hold and
+  passes; graded on the live overlong count only, with the
+  cumulative rejected count as evidence, never the criterion, so it
+  self-clears when the hold flushes.
 - `cluster-bridge-connectivity` — a cluster link that connected then
   dropped (serving local-only on cached routes) warns, as does an
   unhealthy bridge transport (EB-168, outbound mirroring paused);
