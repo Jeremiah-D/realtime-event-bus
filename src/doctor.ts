@@ -261,6 +261,18 @@ export interface DoctorInput {
    * snapshot. Counts only: never record payloads.
    */
   outbox?: { pending: number; lagMs: number; cursor: number; relayed: number };
+  /**
+   * Admission-webhook denial counters (EB-648), copied from
+   * `getStats().webhookDeniedMessages` / `.webhookErrorMessages`:
+   * `denied` counts every publish the external admission webhook
+   * shed (explicit `{"allowed": false}` plus fail-closed fault
+   * denials), `errors` the fault subset (timeout / transport error /
+   * malformed response under `failureMode: 'fail-closed'`). Live
+   * stats always carry both (zero when no webhook is configured), so
+   * absent means only an old snapshot. Counts only: never the
+   * webhook URL, headers, or credentials.
+   */
+  admissionWebhook?: { denied: number; errors: number };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -1271,6 +1283,52 @@ function checkOutboxRelayLag(
   };
 }
 
+function checkAdmissionWebhookDenials(input: DoctorInput): HealthCheck {
+  // EB-648: the external admission webhook (EB-157) is a synchronous
+  // dependency on the publish path. When the policy service is down
+  // and failureMode is fail-closed, every publish is shed as a
+  // fault denial — counted in getStats() (webhookDeniedMessages /
+  // webhookErrorMessages) but never graded by the doctor, so
+  // exportBusHealth() reported healthy while all traffic was being
+  // refused by a dependency that never answered. Cumulative family
+  // (EB-637/642/644/646) with a twist: only the fault subset warns.
+  // Explicit {"allowed": false} denials are the policy working as
+  // configured, so errors === 0 passes however large denied is (the
+  // count still shows in the detail as evidence). Any fault denial
+  // above zero warns and does not auto-clear; never fails — the bus
+  // itself is serving, only admission decisions are faulting.
+  // Counts only — never the webhook URL, headers, or credentials.
+  const admissionWebhook = input.admissionWebhook;
+  if (admissionWebhook === undefined) {
+    return {
+      name: 'admission-webhook-denials',
+      status: 'pass',
+      detail:
+        'no admission webhook fault denials: no counters in this snapshot (it predates EB-648; live stats always carry them, all zero when no admission webhook is configured)',
+      suggestion: 'none',
+    };
+  }
+  const { denied, errors } = admissionWebhook;
+  if (errors === 0) {
+    return {
+      name: 'admission-webhook-denials',
+      status: 'pass',
+      detail:
+        denied === 0
+          ? 'no admission webhook fault denials: 0 publish(es) denied by the admission webhook since start (0 explicit denials, 0 fault denials)'
+          : `no admission webhook fault denials: ${denied} publish(es) denied by the admission webhook since start, all explicit policy denials (0 fault denials) — the admission policy is answering and refusing, which is the webhook working as configured`,
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'admission-webhook-denials',
+    status: 'warn',
+    detail: `admission webhook fault denials since start: ${denied} publish(es) denied (${errors} fault denial(s) from timeouts, transport errors, or malformed responses under fail-closed, ${denied - errors} explicit policy denial(s)) — the admission policy service may be down and fail-closed is shedding publishes it never decided on`,
+    suggestion:
+      'check the admission webhook service availability and its failureMode (fail-closed sheds every publish while the policy service is unreachable; fail-open admits instead) and compare getStats().webhookDeniedMessages and getStats().webhookErrorMessages',
+  };
+}
+
 function checkPartitionCoverage(input: DoctorInput): HealthCheck {
   // EB-101 asks for a "quorum" check. This bus has no quorum concept at
   // all (verified: the word "quorum" appears nowhere in src/) — there is
@@ -1335,6 +1393,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkOpsAlertFailures(input),
     checkSignatureFailures(input),
     checkOutboxRelayLag(input, opts),
+    checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')

@@ -137,12 +137,13 @@ test('a custom outboxLagWarnMs moves the threshold both ways', () => {
 test('the check sits after signature-failures in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 20);
+  assert.equal(names.length, 21);
   assert.equal(
     names.indexOf('outbox-relay-lag'),
     names.indexOf('signature-failures') + 1,
   );
-  assert.equal(names.indexOf('partition-coverage'), names.indexOf('outbox-relay-lag') + 1);
+  assert.equal(names.indexOf('admission-webhook-denials'), names.indexOf('outbox-relay-lag') + 1);
+  assert.equal(names.indexOf('partition-coverage'), names.indexOf('admission-webhook-denials') + 1);
 });
 
 test('bus integration: poison record wedges the relay, doctor warns, drain self-clears', () => {

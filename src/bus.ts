@@ -82596,6 +82596,13 @@ export class EventBus {
         cursor: stats.outboxCursor,
         relayed: stats.outboxRelayed,
       },
+      // EB-648: denial counters only — the webhook URL and headers
+      // stay out of the snapshot so the health report cannot leak
+      // admission policy configuration.
+      admissionWebhook: {
+        denied: stats.webhookDeniedMessages,
+        errors: stats.webhookErrorMessages,
+      },
       otlpExport: {
         spans:
           stats.otlp === undefined

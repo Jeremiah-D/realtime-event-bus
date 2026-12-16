@@ -8112,6 +8112,17 @@ Checks, in order:
   lag only — a draining bulk backlog passes, cursor/relayed counts
   are evidence, never the criterion — so it self-clears once the
   relay drains.
+- `admission-webhook-denials` — publishes shed by the external
+  admission webhook (EB-157) warn when any denial since start was a
+  fault denial (timeout, transport error, or malformed response
+  under `failureMode: 'fail-closed'`): the policy service may be
+  down and fail-closed is refusing publishes it never decided on,
+  which otherwise only shows as rising counters while the bus
+  reports healthy. Explicit `{"allowed": false}` denials alone pass
+  — the policy answering and refusing is the webhook working as
+  configured — with the denied count as evidence. Cumulative, never
+  a failure, and the report carries counters only — never the
+  webhook URL or headers.
 - `partition-coverage` — partitioned consumer groups (EB-90) with
   fewer live members than configured partitions warn. Note: this bus
   has no quorum concept (the word "quorum" appears nowhere in the
