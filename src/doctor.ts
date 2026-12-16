@@ -242,6 +242,19 @@ export interface DoctorInput {
    */
   opsAlert?: BusStats['opsAlert'];
   /**
+   * HMAC signature verification failures (EB-646): the global
+   * `getStats().signatureFailures` total plus the per-topic rows
+   * (`TopicStats.signatureFailures`) that are above zero. Live stats
+   * always carry the total (zero when no `verifySignature`
+   * subscriber has dropped a message), so absent means only an old
+   * snapshot. Counts and topic names only: never signing keys or
+   * message payloads.
+   */
+  signatureFailures?: {
+    total: number;
+    byTopic: Array<{ topic: string; failures: number }>;
+  };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -1150,6 +1163,60 @@ function checkOpsAlertFailures(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkSignatureFailures(input: DoctorInput): HealthCheck {
+  // EB-646: a `verifySignature` subscriber (EB-84) silently drops
+  // every message whose HMAC signature is missing or invalid — the
+  // message never enters its queue. Those drops were counted in
+  // getStats() and exported to Prometheus, but never reached the
+  // doctor, so a misconfigured/rotated signing key or forged traffic
+  // left exportBusHealth() reporting healthy while messages were
+  // being lost (and surfacing downstream only as sequence gaps).
+  // Same cumulative family as EB-637/642/644: any total above zero
+  // warns and does not auto-clear — even a handful during a key
+  // rotation is worth a human look, so there is no threshold — and
+  // it never fails: the bus itself is serving, only unverifiable
+  // deliveries are dropped. Detail lists the worst topics first,
+  // truncated like checkConsumerGroupLag so a forged-traffic flood
+  // across many topics cannot bloat the report. Counts and topic
+  // names only — never keys or payloads.
+  const signatureFailures = input.signatureFailures;
+  if (signatureFailures === undefined) {
+    return {
+      name: 'signature-failures',
+      status: 'pass',
+      detail:
+        'no signature verification failures: no counters in this snapshot (it predates EB-646; live stats always carry them, zero when no verifySignature subscriber has dropped a message)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = signatureFailures;
+  if (total === 0) {
+    return {
+      name: 'signature-failures',
+      status: 'pass',
+      detail:
+        'no signature verification failures: 0 message(s) dropped by verifySignature subscribers since start',
+      suggestion: 'none',
+    };
+  }
+  const byTopic = signatureFailures.byTopic
+    .filter((row) => row.failures > 0)
+    .sort((a, b) => b.failures - a.failures || a.topic.localeCompare(b.topic));
+  const shown = byTopic.slice(0, 5);
+  const parts = shown.map((row) => `topic "${row.topic}": ${row.failures} failure(s)`);
+  const topicDetail =
+    parts.length === 0
+      ? ''
+      : `${byTopic.length > shown.length ? ` (showing ${shown.length} of ${byTopic.length} topic(s))` : ''}: ${parts.join('; ')}`;
+  return {
+    name: 'signature-failures',
+    status: 'warn',
+    detail: `signature verification failures since start: ${total} message(s) dropped by verifySignature subscribers — messages with missing or invalid HMAC signatures never reached those subscribers${topicDetail}`,
+    suggestion:
+      'check the publisher signing key and the verifySignature configuration (a misconfigured or rotated key, or forged traffic, drops messages silently) and compare getStats().signatureFailures',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -1266,6 +1333,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkPersistenceWriteErrors(input),
     checkOtlpExportFailures(input),
     checkOpsAlertFailures(input),
+    checkSignatureFailures(input),
     checkOutboxRelayLag(input, opts),
     checkPartitionCoverage(input),
   ];

@@ -82566,6 +82566,14 @@ export class EventBus {
       // EB-644: counters only — sink/secret/keyId stay out of the
       // snapshot so the health report cannot leak alert config.
       opsAlert: stats.opsAlert,
+      // EB-646: total plus per-topic rows above zero — counts and
+      // topic names only, never signing keys or payloads.
+      signatureFailures: {
+        total: stats.signatureFailures,
+        byTopic: stats.topics
+          .filter((row) => row.signatureFailures > 0)
+          .map((row) => ({ topic: row.topic, failures: row.signatureFailures })),
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

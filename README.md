@@ -8093,6 +8093,14 @@ Checks, in order:
   are evidence only (suppressed above zero alone means the dedup
   window is working), and the report carries counters only — never
   the sink, secret, or key id.
+- `signature-failures` — messages dropped by `verifySignature`
+  subscribers (EB-84) because their HMAC signature was missing or
+  invalid warn on any count since start: a misconfigured or rotated
+  signing key, or forged traffic, otherwise drops messages silently
+  while the bus reports healthy. Cumulative, with no threshold (even
+  a handful during a key rotation is worth a look) and never a
+  failure; the detail lists the worst topics first, truncated, and
+  carries counts and topic names only — never keys or payloads.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

@@ -132,12 +132,12 @@ test('all three counters together warn with exact detail (sent does not clear it
 test('the check sits after otlp-export-failures in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 19);
+  assert.equal(names.length, 20);
   assert.equal(
     names.indexOf('ops-alert-failures'),
     names.indexOf('otlp-export-failures') + 1,
   );
-  assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('ops-alert-failures') + 1);
+  assert.equal(names.indexOf('signature-failures'), names.indexOf('ops-alert-failures') + 1);
 });
 
 test('bus integration: a throwing sink warns degraded, publish path unaffected', async () => {
