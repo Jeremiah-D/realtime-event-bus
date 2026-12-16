@@ -233,6 +233,14 @@ export interface DoctorInput {
    * are indistinguishable from the snapshot alone.
    */
   otlpExport?: OtlpExportInput;
+  /**
+   * Ops-alert delivery counters (EB-644), copied from
+   * `getStats().opsAlert`. Live stats always carry this field (all
+   * zero when the outlet is disabled), so absent means only an old
+   * snapshot — there is no disabled/absent ambiguity. Counts only:
+   * never the sink, secret, or key id.
+   */
+  opsAlert?: BusStats['opsAlert'];
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -1081,6 +1089,46 @@ function checkOtlpExportFailures(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkOpsAlertFailures(input: DoctorInput): HealthCheck {
+  // EB-644: the ops-alert outlet (EB-132) is deliberately
+  // best-effort — bounded retries, then the alert is dropped and
+  // counted, never thrown into the publish path. Those counters
+  // never reached the doctor, so a dead alert channel (lag-SLO /
+  // DLQ / disconnect-storm alerts retrying into the void) still
+  // left exportBusHealth() reporting healthy: the pager path had
+  // no dead-man's switch. Same family as EB-637/642, different
+  // outlet (in-process ops alerts vs telemetry export): any
+  // cumulative failed count above zero warns and does not
+  // auto-clear. sent/suppressed are evidence only — suppressed
+  // above zero alone means the dedup window is doing its job.
+  const opsAlert = input.opsAlert;
+  if (opsAlert === undefined) {
+    return {
+      name: 'ops-alert-failures',
+      status: 'pass',
+      detail:
+        'no ops-alert delivery failures: no counters in this snapshot (it predates EB-644; live stats always carry them, all zero when the outlet is disabled)',
+      suggestion: 'none',
+    };
+  }
+  const { sent, failed, suppressed } = opsAlert;
+  if (failed === 0) {
+    return {
+      name: 'ops-alert-failures',
+      status: 'pass',
+      detail: `no ops-alert delivery failures: 0 failed (${sent} sent, ${suppressed} suppressed by dedup)`,
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'ops-alert-failures',
+    status: 'warn',
+    detail: `ops-alert delivery failures since start: ${failed} alert(s) dropped after exhausting retries (${sent} sent, ${suppressed} suppressed by dedup) — lag-SLO, DLQ, and disconnect-storm alerts may never have reached the ops endpoint`,
+    suggestion:
+      'check the ops-alert sink endpoint and credentials, or repoint delivery with setOpsAlertSink(...) to a live endpoint, and compare getStats().opsAlert',
+  };
+}
+
 function checkPartitionCoverage(input: DoctorInput): HealthCheck {
   // EB-101 asks for a "quorum" check. This bus has no quorum concept at
   // all (verified: the word "quorum" appears nowhere in src/) — there is
@@ -1141,6 +1189,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkDurableLog(input),
     checkPersistenceWriteErrors(input),
     checkOtlpExportFailures(input),
+    checkOpsAlertFailures(input),
     checkPartitionCoverage(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')

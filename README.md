@@ -8085,6 +8085,14 @@ Checks, in order:
   means that exporter is not configured (or the snapshot predates
   EB-642; the two are indistinguishable), and the report carries
   counters only — never the endpoint or headers.
+- `ops-alert-failures` — the best-effort ops-alert outlet (EB-132)
+  warns on any delivery dropped after exhausting its bounded
+  retries since start: lag-SLO, DLQ, and disconnect-storm alerts
+  may never have reached the ops endpoint, so the alert channel
+  itself gets a dead-man's switch. Sent and dedup-suppressed counts
+  are evidence only (suppressed above zero alone means the dedup
+  window is working), and the report carries counters only — never
+  the sink, secret, or key id.
 - `partition-coverage` — partitioned consumer groups (EB-90) with
   fewer live members than configured partitions warn. Note: this bus
   has no quorum concept (the word "quorum" appears nowhere in the

@@ -82563,6 +82563,9 @@ export class EventBus {
       // EB-642: counters only — endpoint/serviceName/headers stay
       // out of the snapshot so the health report cannot leak
       // collector configuration.
+      // EB-644: counters only — sink/secret/keyId stay out of the
+      // snapshot so the health report cannot leak alert config.
+      opsAlert: stats.opsAlert,
       otlpExport: {
         spans:
           stats.otlp === undefined

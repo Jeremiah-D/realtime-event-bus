@@ -202,12 +202,12 @@ test('successful exports do not clear a cumulative failure warn', () => {
 test('the check sits after persistence-write-errors in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 17);
+  assert.equal(names.length, 18);
   assert.equal(
     names.indexOf('otlp-export-failures'),
     names.indexOf('persistence-write-errors') + 1,
   );
-  assert.equal(names.indexOf('partition-coverage'), names.indexOf('otlp-export-failures') + 1);
+  assert.equal(names.indexOf('ops-alert-failures'), names.indexOf('otlp-export-failures') + 1);
 });
 
 /** Stub collector that always answers 500, like a rejecting gateway. */
