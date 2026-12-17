@@ -26196,6 +26196,25 @@ export class EventBus {
   }
 
   /**
+   * Returns the live bus-global durable-log time-based retention
+   * bound in milliseconds (EB-654): the constructor's
+   * `EventBusOptions.durableLogMaxAgeMs` (or the `maxAgeMs` a live
+   * `setDurableLog` install carried), then whatever
+   * `setDurableLogMaxAgeMs` last installed. `undefined` means no
+   * age bound is configured — count-only retention — matching the
+   * absent-when-unconfigured reading `getStats().durableLog` uses
+   * for its byte limit. Read-only: no audit entry, and per-topic
+   * (`setTopicDurableLogMaxAgeMs`, EB-388) or per-namespace
+   * (`reviseNamespaceDurableLogMaxAgeMs`, EB-606) overrides never
+   * move this root reading, so operators can reconcile the
+   * effective bound without replaying the `retention_updated`
+   * audit log.
+   */
+  getDurableLogMaxAgeMs(): number | undefined {
+    return this.durableLogMaxAgeMs;
+  }
+
+  /**
    * Retunes the durable log's time-based retention bound for one
    * concrete topic at runtime (EB-388). `setTopicDurableLogMaxAgeMs(topic,
    * maxAgeMs, actor?)` installs the topic's own age bound: records older
@@ -27576,6 +27595,25 @@ export class EventBus {
   }
 
   /**
+   * Returns the live bus-global durable-log per-topic entry budget
+   * as configured (EB-654): the constructor's
+   * `EventBusOptions.durableLogMaxEntriesPerTopic` (or the
+   * `maxEntriesPerTopic` a live `setDurableLog` install carried),
+   * then whatever `setDurableLogMaxEntriesPerTopic` last installed.
+   * `undefined` means no explicit budget was configured and the
+   * log's own default of 10000 entries per topic governs —
+   * including after a revision that merely re-affirmed that
+   * default, which is a no-op. Read-only: no audit entry, and
+   * per-topic overrides (`setTopicDurableLogMaxEntriesPerTopic`)
+   * never move this root reading, so operators
+   * can reconcile the effective budget without replaying the
+   * `durable_log_max_entries_revised` audit log.
+   */
+  getDurableLogMaxEntriesPerTopic(): number | undefined {
+    return this.durableLogMaxEntriesPerTopic;
+  }
+
+  /**
    * Changes the durable log's per-topic byte budget at runtime (EB-323):
    * `setDurableLogMaxBytesPerTopic(maxBytesPerTopic, actor?)` retunes
    * how many live bytes each topic retains before the log compacts
@@ -27728,6 +27766,25 @@ export class EventBus {
       actor,
       detail: { publishDedupMaxEntries: maxEntries, oldPublishDedupMaxEntries: previous },
     });
+  }
+
+  /**
+   * Returns the live bus-global durable-log publish-dedup journal
+   * bound (EB-654): resolved at construction from
+   * `EventBusOptions.idempotencyMaxEntries` (10000 when
+   * unconfigured, so this never returns `undefined`), or the
+   * `publishDedupMaxEntries` a live `setDurableLog` install
+   * carried, then whatever `setDurableLogPublishDedupMaxEntries`
+   * last installed. It evolves independently of the in-memory
+   * idempotency window afterwards — `setIdempotency` never moves
+   * this reading. Read-only: no audit entry, and per-namespace
+   * overrides (`reviseNamespaceDurableLogPublishDedupMaxEntries`,
+   * EB-609) never move this root reading, so operators can
+   * reconcile the effective bound without replaying the
+   * `durable_log_publish_dedup_max_entries_revised` audit log.
+   */
+  getDurableLogPublishDedupMaxEntries(): number {
+    return this.durableLogPublishDedupMaxEntries;
   }
 
   /**
