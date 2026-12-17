@@ -8113,6 +8113,15 @@ Checks, in order:
   with no threshold and never a failure; the detail lists the worst
   topics first, truncated, and carries counts and topic names only
   — never payloads.
+- `decrypt-failures` — sealed messages (EB-179 topic encryption)
+  dropped fail-closed at delivery because the envelope could not be
+  opened (unknown key id, elapsed rotation grace, a cleared
+  encryption rule, or a tampered envelope) warn on any count since
+  start: a pruned key or an expired grace window otherwise drops
+  messages silently while the bus reports healthy. Cumulative, with
+  no threshold and never a failure; the detail lists the worst
+  topics first, truncated, and carries counts and topic names only
+  — never key ids or payloads.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

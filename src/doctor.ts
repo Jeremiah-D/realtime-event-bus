@@ -268,6 +268,19 @@ export interface DoctorInput {
     byTopic: Array<{ topic: string; failures: number }>;
   };
   /**
+   * Decryption failures (EB-651): the global
+   * `getStats().decryptFailures` total plus the per-topic rows
+   * (`TopicStats.decryptFailures`) that are above zero. Live stats
+   * always carry the total (zero when no sealed message has been
+   * dropped fail-closed at delivery), so absent means only an old
+   * snapshot. Counts and topic names only: never key ids or
+   * payloads.
+   */
+  decryptFailures?: {
+    total: number;
+    byTopic: Array<{ topic: string; failures: number }>;
+  };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -1296,6 +1309,61 @@ function checkMigrationFailures(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkDecryptFailures(input: DoctorInput): HealthCheck {
+  // EB-651: a sealed message (EB-179 topic encryption) whose
+  // envelope cannot be opened at delivery — unknown key id, elapsed
+  // rotation grace, a cleared encryption rule, or a tampered
+  // envelope — is dropped fail-closed and never enters the
+  // subscriber's queue. Those drops were counted in getStats() and
+  // exported to Prometheus, but never reached the doctor, so a
+  // pruned key or an expired grace window left exportBusHealth()
+  // reporting healthy while subscribers silently lost messages
+  // (surfacing downstream only as sequence gaps). Same cumulative
+  // family as EB-646/649: any total above zero warns and does not
+  // auto-clear — even a handful means a key is gone or traffic is
+  // forged, so there is no threshold — and it never fails: the bus
+  // itself is serving, only undecryptable deliveries are dropped.
+  // Detail lists the worst topics first, truncated like
+  // checkSignatureFailures. Counts and topic names only — never key
+  // ids or payloads.
+  const decryptFailures = input.decryptFailures;
+  if (decryptFailures === undefined) {
+    return {
+      name: 'decrypt-failures',
+      status: 'pass',
+      detail:
+        'no decryption failures: no counters in this snapshot (it predates EB-651; live stats always carry them, zero when no sealed message has been dropped)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = decryptFailures;
+  if (total === 0) {
+    return {
+      name: 'decrypt-failures',
+      status: 'pass',
+      detail:
+        'no decryption failures: 0 sealed message(s) dropped fail-closed at delivery since start',
+      suggestion: 'none',
+    };
+  }
+  const byTopic = decryptFailures.byTopic
+    .filter((row) => row.failures > 0)
+    .sort((a, b) => b.failures - a.failures || a.topic.localeCompare(b.topic));
+  const shown = byTopic.slice(0, 5);
+  const parts = shown.map((row) => `topic "${row.topic}": ${row.failures} failure(s)`);
+  const topicDetail =
+    parts.length === 0
+      ? ''
+      : `${byTopic.length > shown.length ? ` (showing ${shown.length} of ${byTopic.length} topic(s))` : ''}: ${parts.join('; ')}`;
+  return {
+    name: 'decrypt-failures',
+    status: 'warn',
+    detail: `decryption failures since start: ${total} sealed message(s) dropped fail-closed at delivery — the envelope could not be opened (unknown key id, elapsed rotation grace, cleared encryption rule, or tampered envelope), so those messages never entered the subscribers' queues${topicDetail}`,
+    suggestion:
+      'check the topic encryption keys for the listed topics (setTopicEncryptionKey key ring and rotation grace; a cleared rule or pruned key drops sealed messages silently) and compare getStats().decryptFailures',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -1460,6 +1528,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkOpsAlertFailures(input),
     checkSignatureFailures(input),
     checkMigrationFailures(input),
+    checkDecryptFailures(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),
