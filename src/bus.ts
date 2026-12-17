@@ -27689,6 +27689,25 @@ export class EventBus {
   }
 
   /**
+   * Returns the live bus-global durable-log per-topic byte budget
+   * (EB-655): the constructor's
+   * `EventBusOptions.durableLogMaxBytesPerTopic` (or the
+   * `maxBytesPerTopic` a live `setDurableLog` install carried),
+   * then whatever `setDurableLogMaxBytesPerTopic` last installed.
+   * `undefined` means no byte bound is configured — count-only
+   * retention — including on a bus with no durable log at all,
+   * which reads back `undefined` rather than throwing (unlike the
+   * setter, which fail-closed requires a log). Read-only: no audit
+   * entry. There is no per-topic or per-namespace byte-bound
+   * override, so this root reading is the complete effective
+   * bound, and operators can reconcile it without replaying the
+   * `durable_log_max_bytes_revised` audit log.
+   */
+  getDurableLogMaxBytesPerTopic(): number | undefined {
+    return this.durableLogMaxBytesPerTopic;
+  }
+
+  /**
    * Changes the durable log's publish-dedup journal bound at runtime
    * (EB-328): `setDurableLogPublishDedupMaxEntries(maxEntries, actor?)`
    * retunes how many publish-side idempotent-dedup claims the

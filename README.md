@@ -1026,7 +1026,12 @@ library.
   every namespace child log (a namespace registered later opens with the
   live bound), requires a durable log (constructed with `durableLogDir` or enabled live via `setDurableLog`, EB-567), and is audited as
   `durable_log_max_bytes_revised` (`{ from, to }`, `null` when unset);
-  an identical revision is a no-op with no audit. Retune the
+  an identical revision is a no-op with no audit.
+  `getDurableLogMaxBytesPerTopic()` (EB-655) reads the live byte
+  bound back (`undefined` when unconfigured or cleared — count-only
+  retention — and on a bus with no durable log), so operators can
+  reconcile the effective bound without replaying the audit log.
+  Retune the
   publish-dedup journal bound live with
   `setDurableLogPublishDedupMaxEntries(maxEntries, actor?)` (EB-328):
   the bound starts at the construction-time `idempotencyMaxEntries`
