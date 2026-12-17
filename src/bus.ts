@@ -23499,6 +23499,20 @@ export class EventBus {
   }
 
   /**
+   * Returns the live bus-wide default allowed lateness in
+   * milliseconds (EB-653): the grace event-time watermark tracking
+   * applies to every topic without a per-topic override
+   * (`setTopicAllowedLateness`, EB-59) — the constructor's
+   * `EventBusOptions.allowedLatenessMs` (0 when unconfigured, so
+   * this never returns `undefined`), then whatever
+   * `setAllowedLatenessMs` last installed. Read-only: no audit,
+   * and per-topic overrides never move this bus-level reading.
+   */
+  getAllowedLatenessMs(): number {
+    return this.allowedLatenessMs;
+  }
+
+  /**
    * Replaces the late-message hook live (EB-427) without restarting the
    * bus: `setLateMessageCallback(handler)` swaps the `onLate` observer
    * every late event-time publish is handed to (see
