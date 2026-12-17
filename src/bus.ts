@@ -20788,6 +20788,23 @@ export class EventBus {
   }
 
   /**
+   * Returns the bus-wide fan-out pressure budget currently in effect
+   * (EB-650): the construction-time `EventBusOptions.maxPendingMessages`
+   * as revised by any `setMaxPendingMessages` calls since. `undefined`
+   * means unlimited (never configured, or cleared live); `0` is the
+   * shed-everything-that-would-queue budget, returned as `0`, never
+   * collapsed into `undefined`. Read-only: no audit, no side effects.
+   * This is the read-back for the runtime-tunable budget — after an
+   * operator retunes it, this is how they confirm what the admission
+   * gate is actually judging against, instead of replaying the audit
+   * log (the stats only expose the consequence counters,
+   * `pendingPressure`).
+   */
+  getMaxPendingMessages(): number | undefined {
+    return this.maxPendingMessages;
+  }
+
+  /**
    * Retunes the bus-wide delayed-delivery capacity budget at runtime
    * (EB-384, see `EventBusOptions.maxDelayedEntries`).
    * `setDelayedCapacity(maxEntries, actor?)` replaces the live budget:
@@ -33680,6 +33697,24 @@ export class EventBus {
         oldFanOutChunkSize: currentFanOutChunkSize ?? null,
       },
     });
+  }
+
+  /**
+   * Returns the fan-out chunk size currently in effect (EB-650): the
+   * construction-time `EventBusOptions.fanOutChunkSize` as revised by
+   * any `setFanOutChunkSize` calls since. `undefined` means the
+   * fully-synchronous fan-out — never configured, configured as
+   * `Infinity`, or revised back to `Infinity`; the spelled-out
+   * `Infinity` is never returned, matching the stored normalization.
+   * Read-only: no audit, no side effects. This is the read-back for
+   * the runtime-tunable chunk size — after an operator retunes it,
+   * this is how they confirm what the next publish will actually
+   * chunk at, instead of replaying the `fan_out_chunk_size_revised`
+   * audit rows (the stats only expose the consequence counter,
+   * `fanOutYields`).
+   */
+  getFanOutChunkSize(): number | undefined {
+    return this.fanOutChunkSize;
   }
 
   /**

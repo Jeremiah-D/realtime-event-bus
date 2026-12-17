@@ -11532,7 +11532,10 @@ Semantics:
   spelled-out default). Illegal values fail closed with the live size
   untouched; an identical or empty revision is a no-op with no audit.
   Audited as `fan_out_chunk_size_revised` (old and new size, `null`
-  when fully-synchronous).
+  when fully-synchronous). `getFanOutChunkSize()` (EB-650) reads back
+  the live effective size — `undefined` when fully-synchronous (a
+  spelled-out `Infinity` is stored normalized and never returned) —
+  so a retune can be confirmed without replaying the audit log.
 
 ## Explicit idempotency keys (EB-151)
 
@@ -11907,7 +11910,10 @@ Semantics:
 - **Runtime tunable.** `setMaxPendingMessages(n)` retunes live
   (`undefined` restores unlimited); lowering the budget never discards
   in-flight backlog — it drains naturally while new publishes shed.
-  Illegal values throw `RangeError`.
+  Illegal values throw `RangeError`. `getMaxPendingMessages()`
+  (EB-650) reads back the live effective budget — `undefined` when
+  unlimited, `0` for the shed-everything budget — so a retune can be
+  confirmed without replaying the audit log.
 - **Reconcilable.** The shed counts in the topic's `rejectedMessages` and
   in `BusStats.pendingPressure`, and fires `onAdmissionRejected` with
   reason `'pressure'` — the EB-39 reconciliation channel, with its own
