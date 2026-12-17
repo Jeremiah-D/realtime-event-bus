@@ -87725,7 +87725,7 @@ export class EventBus {
    * (EB-91): ACL rules, namespace registrations, per-publisher rate
    * limits, durable-log retention, and the per-topic rule tables (TTL,
    * retained, rate limit, max subscribers, allowed lateness, compression,
-   * signing-key *metadata*, alias, route, partitions).
+   * signing-key *metadata*, alias, route, partitions, sample rate).
    *
    * Security: the snapshot never contains key material — signing keys
    * export as `{ keyIds, graceMs }` only, and compression dictionaries
@@ -87777,6 +87777,7 @@ export class EventBus {
       this.topicAliases,
       this.topicRoutes,
       this.compressionRules,
+      this.sampleRules,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -87828,6 +87829,8 @@ export class EventBus {
       }
       const partitions = this.partitionRules.get(pattern);
       if (partitions !== undefined) rule.partitions = partitions;
+      const sampleRate = this.sampleRules.get(pattern);
+      if (sampleRate !== undefined) rule.sampleRate = sampleRate;
       topicRules[pattern] = rule;
     }
     const namespaces: Record<string, NamespaceConfig> = {};
@@ -88037,6 +88040,10 @@ export class EventBus {
       case 'partitions':
         if (after === undefined) this.clearTopicPartitions(pattern);
         else this.setTopicPartitions(pattern, after as number);
+        return;
+      case 'sampleRate':
+        if (after === undefined) this.clearTopicSampleRate(pattern);
+        else this.setTopicSampleRate(pattern, after as number);
         return;
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;

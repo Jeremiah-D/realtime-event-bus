@@ -7027,7 +7027,9 @@ treat the bus's configuration as data: ACL rules, namespace
 registrations, per-publisher rate limits, durable-log retention, and the
 per-topic rule tables (TTL, retained, publish rate limit, max
 subscribers, allowed lateness, compression, signing-key metadata, alias,
-route, partitions) export as one JSON-safe snapshot (`v: 1`).
+route, partitions, publish sampling rate `sampleRate` — the
+`setTopicSampleRate` drop rate in `[0, 1]`, EB-657) export as one
+JSON-safe snapshot (`v: 1`).
 
 ```ts
 const snapshot = bus.exportBusConfig();

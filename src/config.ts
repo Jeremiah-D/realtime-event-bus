@@ -16,7 +16,8 @@
  * - per topic pattern: TTL, retained-message rule, publish rate limit,
  *   max subscribers, allowed lateness, compression rule, signing-key
  *   *metadata* (key ids + grace window — never key material), topic
- *   alias, topic route, partition count.
+ *   alias, topic route, partition count, publish sampling rate
+ *   (`sampleRate`, EB-657).
  *
  * Deliberately NOT covered: schema validators and route predicates are
  * functions and cannot be serialized — a snapshot round-trips data, never
@@ -91,6 +92,11 @@ export interface TopicRuleConfig {
   alias?: TopicAliasConfig;
   route?: TopicRouteConfig;
   partitions?: number;
+  /**
+   * Publish-side adaptive sampling drop rate in `[0, 1]`, as stored by
+   * `setTopicSampleRate` (EB-657). Absent means no sampling rule.
+   */
+  sampleRate?: number;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -293,6 +299,12 @@ function assertTopicRule(rule: unknown, where: string): void {
   if (r.maxSubscribers !== undefined) assertFiniteNumber(r.maxSubscribers, `${where}.maxSubscribers`);
   if (r.allowedLatenessMs !== undefined) assertFiniteNumber(r.allowedLatenessMs, `${where}.allowedLatenessMs`);
   if (r.partitions !== undefined) assertFiniteNumber(r.partitions, `${where}.partitions`);
+  if (r.sampleRate !== undefined) {
+    assertFiniteNumber(r.sampleRate, `${where}.sampleRate`);
+    if ((r.sampleRate as number) < 0 || (r.sampleRate as number) > 1) {
+      throw new RangeError(`invalid bus config snapshot: ${where}.sampleRate must be in [0, 1]`);
+    }
+  }
   if (r.compression !== undefined) {
     if (!isRecord(r.compression)) throw new TypeError(`invalid bus config snapshot: ${where}.compression must be an object`);
     assertFiniteNumber((r.compression as Record<string, unknown>).thresholdBytes, `${where}.compression.thresholdBytes`);
@@ -370,6 +382,7 @@ export function diffConfigSnapshots(
     'alias',
     'route',
     'partitions',
+    'sampleRate',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;
