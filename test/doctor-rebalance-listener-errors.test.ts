@@ -105,12 +105,12 @@ test('a single error already warns (no threshold, never fail)', () => {
 test('the check sits after decrypt-failures in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 24);
+  assert.equal(names.length, 25);
   assert.equal(
     names.indexOf('rebalance-listener-errors'),
     names.indexOf('decrypt-failures') + 1,
   );
-  assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('rebalance-listener-errors') + 1);
+  assert.equal(names.indexOf('authz-denied'), names.indexOf('rebalance-listener-errors') + 1);
 });
 
 test('bus integration: a throwing revoked listener warns, rebalance still completes', async () => {

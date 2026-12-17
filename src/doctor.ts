@@ -291,6 +291,15 @@ export interface DoctorInput {
    */
   rebalanceListenerErrors?: number;
   /**
+   * ACL authorization denials (EB-656): the global
+   * `getStats().authzDenied` total — publish/subscribe operations
+   * denied by the broker-level ACL (`setAclRules`/`setAclPolicies`).
+   * Live stats always carry it (zero when no operation has been
+   * denied), so absent means only an old snapshot. Count only:
+   * never the pattern, publisher, or payload of a denied operation.
+   */
+  authzDenied?: number;
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -1416,6 +1425,51 @@ function checkRebalanceListenerErrors(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkAuthzDenied(input: DoctorInput): HealthCheck {
+  // EB-656: publish/subscribe operations denied by the broker-level
+  // ACL are counted in getStats().authzDenied, whose own doc calls it
+  // "the security-relevant counter: a spike here is an
+  // unauthorized-access probe worth alerting on" — yet it never
+  // reached the doctor, so an unauthorized-access probe (or a
+  // misconfigured rule refusing legitimate traffic) left
+  // exportBusHealth() reporting healthy, unlike the signature /
+  // decrypt failure counters that already grade here. Same
+  // cumulative family as EB-646/652: any count above zero warns and
+  // does not auto-clear, with no threshold, and it never fails: the
+  // ACL is doing its job, only the denied operations were refused.
+  // Absent field (old snapshot) reads as zero. Detail carries the
+  // count only — never the pattern, publisher, or payload of a
+  // denied operation, and stats carries no per-topic/per-pattern
+  // breakdown to report. Read-only: ACL verdicts and the
+  // onAuthzDenied audit semantics are unchanged, nothing is reset.
+  const denied = input.authzDenied;
+  if (denied === undefined) {
+    return {
+      name: 'authz-denied',
+      status: 'pass',
+      detail:
+        'no ACL authorization denials: no counter in this snapshot (it predates EB-656; live stats always carry it, zero when no publish/subscribe operation has been denied by the ACL)',
+      suggestion: 'none',
+    };
+  }
+  if (denied === 0) {
+    return {
+      name: 'authz-denied',
+      status: 'pass',
+      detail:
+        'no ACL authorization denials: 0 publish/subscribe operation(s) denied by the ACL since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'authz-denied',
+    status: 'warn',
+    detail: `ACL authorization denials since start: ${denied} publish/subscribe operation(s) denied by the broker-level ACL — a spike can be an unauthorized-access probe (or a misconfigured rule refusing legitimate traffic); denied publishes never reached subscribers and denied subscribes never registered`,
+    suggestion:
+      'review the ACL rules (setAclRules/setAclPolicies) and the onAuthzDenied audit events to tell an unauthorized-access probe from a misconfigured rule refusing legitimate traffic — the counter is cumulative and does not auto-clear — and compare getStats().authzDenied',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -1582,6 +1636,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkMigrationFailures(input),
     checkDecryptFailures(input),
     checkRebalanceListenerErrors(input),
+    checkAuthzDenied(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

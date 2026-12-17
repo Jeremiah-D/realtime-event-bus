@@ -8137,6 +8137,17 @@ Checks, in order:
   reports healthy. Cumulative, with no threshold and never a
   failure — the rebalance itself completed, only the callback did
   not — and the report carries the count only.
+- `authz-denied` — publish/subscribe operations denied by the
+  broker-level ACL (`setAclRules`/`setAclPolicies`) warn on any count
+  since start: `getStats().authzDenied` is the security-relevant
+  counter — a spike can be an unauthorized-access probe, or a
+  misconfigured rule refusing legitimate traffic — and otherwise only
+  shows as a rising stats counter while the bus reports healthy.
+  Cumulative, with no threshold and never a failure (the ACL is doing
+  its job; only the denied operations were refused), and the report
+  carries the count only — never the pattern, publisher, or payload
+  of a denied operation. The `onAuthzDenied` audit events carry the
+  per-denial detail.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

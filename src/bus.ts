@@ -82733,6 +82733,9 @@ export class EventBus {
       },
       // EB-652: count only — no member, group, or error detail.
       rebalanceListenerErrors: stats.rebalanceListenerErrors,
+      // EB-656: count only — never the pattern, publisher, or
+      // payload of a denied operation.
+      authzDenied: stats.authzDenied,
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,
