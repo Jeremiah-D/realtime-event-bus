@@ -82641,6 +82641,8 @@ export class EventBus {
           .filter((row) => row.decryptFailures > 0)
           .map((row) => ({ topic: row.topic, failures: row.decryptFailures })),
       },
+      // EB-652: count only — no member, group, or error detail.
+      rebalanceListenerErrors: stats.rebalanceListenerErrors,
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

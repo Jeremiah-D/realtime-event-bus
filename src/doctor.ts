@@ -281,6 +281,16 @@ export interface DoctorInput {
     byTopic: Array<{ topic: string; failures: number }>;
   };
   /**
+   * Rebalance listener errors (EB-652): the global
+   * `getStats().rebalanceListenerErrors` total — isolated throws
+   * from `GroupSubscribeOptions.rebalanceListener` callbacks
+   * (EB-209), which never block the rebalance itself. Live stats
+   * always carry it (zero when no listener callback has thrown),
+   * so absent means only an old snapshot. Count only: the snapshot
+   * carries no member, group, or error detail.
+   */
+  rebalanceListenerErrors?: number;
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -1364,6 +1374,48 @@ function checkDecryptFailures(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkRebalanceListenerErrors(input: DoctorInput): HealthCheck {
+  // EB-652: a throwing GroupSubscribeOptions.rebalanceListener
+  // callback (EB-209) is isolated so it never blocks the rebalance,
+  // and each throw is counted in getStats().rebalanceListenerErrors.
+  // That counter was the last *Errors total in stats the doctor did
+  // not cover (EB-637 took the persistence lanes), so a listener
+  // that throws on every rebalance — e.g. its onPartitionsRevoked
+  // commitOffsetsSync checkpoint never running — left
+  // exportBusHealth() reporting healthy. Same cumulative family as
+  // EB-637/646/649/651: any count above zero warns and does not
+  // auto-clear, with no threshold, and it never fails: the
+  // rebalance itself completed, only the callback did not. Absent
+  // field (old snapshot) reads as zero. Read-only: the listener
+  // isolation semantics are unchanged and nothing is reset.
+  const errors = input.rebalanceListenerErrors;
+  if (errors === undefined) {
+    return {
+      name: 'rebalance-listener-errors',
+      status: 'pass',
+      detail:
+        'no rebalance listener errors: no counter in this snapshot (it predates EB-652; live stats always carry it, zero when no GroupSubscribeOptions.rebalanceListener callback has thrown)',
+      suggestion: 'none',
+    };
+  }
+  if (errors === 0) {
+    return {
+      name: 'rebalance-listener-errors',
+      status: 'pass',
+      detail:
+        'no rebalance listener errors: 0 rebalance listener callback(s) threw since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'rebalance-listener-errors',
+    status: 'warn',
+    detail: `rebalance listener errors since start: ${errors} rebalance listener callback(s) threw and were isolated — the rebalance itself completed, but the throwing GroupSubscribeOptions.rebalanceListener never ran to completion (e.g. its onPartitionsRevoked commitOffsetsSync checkpoint may not have happened)`,
+    suggestion:
+      'find and fix the throwing GroupSubscribeOptions.rebalanceListener (onPartitionsAssigned/onPartitionsRevoked) — the counter is cumulative and does not auto-clear — and compare getStats().rebalanceListenerErrors',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -1529,6 +1581,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkSignatureFailures(input),
     checkMigrationFailures(input),
     checkDecryptFailures(input),
+    checkRebalanceListenerErrors(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

@@ -8122,6 +8122,16 @@ Checks, in order:
   no threshold and never a failure; the detail lists the worst
   topics first, truncated, and carries counts and topic names only
   — never key ids or payloads.
+- `rebalance-listener-errors` — a throwing
+  `GroupSubscribeOptions.rebalanceListener` callback (EB-209) is
+  isolated so it never blocks the rebalance, and warns on any count
+  since start: a listener that throws on every rebalance (e.g. its
+  `onPartitionsRevoked` `commitOffsetsSync` checkpoint never
+  running) otherwise only shows as a rising
+  `getStats().rebalanceListenerErrors` counter while the bus
+  reports healthy. Cumulative, with no threshold and never a
+  failure — the rebalance itself completed, only the callback did
+  not — and the report carries the count only.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

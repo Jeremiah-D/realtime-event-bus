@@ -149,9 +149,9 @@ test('total above zero with no per-topic rows still warns on the total', () => {
 test('the check sits after migration-failures in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 23);
+  assert.equal(names.length, 24);
   assert.equal(names.indexOf('decrypt-failures'), names.indexOf('migration-failures') + 1);
-  assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('decrypt-failures') + 1);
+  assert.equal(names.indexOf('rebalance-listener-errors'), names.indexOf('decrypt-failures') + 1);
 });
 
 test('bus integration: cleared key drops fail-closed, doctor warns, no key id or payload leak', async () => {
