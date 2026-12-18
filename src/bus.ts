@@ -82746,6 +82746,19 @@ export class EventBus {
           .filter((row) => row.transformErrors > 0)
           .map((row) => ({ topic: row.topic, failures: row.transformErrors })),
       },
+      // EB-662: total plus per-subscriber rows above zero — counts,
+      // subscriber ids, and patterns only, never payloads or error
+      // objects.
+      projectErrors: {
+        total: stats.projectErrors,
+        bySubscriber: stats.projections
+          .filter((row) => row.projectErrors > 0)
+          .map((row) => ({
+            subscriberId: row.subscriberId,
+            pattern: row.pattern,
+            failures: row.projectErrors,
+          })),
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

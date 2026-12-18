@@ -313,6 +313,19 @@ export interface DoctorInput {
     byTopic: Array<{ topic: string; failures: number }>;
   };
   /**
+   * Delivery-side projection middleware errors (EB-662): the global
+   * `getStats().projectErrors` total plus the per-subscriber rows
+   * (`ProjectionStat.projectErrors`) that are above zero. Live stats
+   * always carry the total (zero when no `SubscribeOptions.project`
+   * function has thrown), so absent means only an old snapshot.
+   * Counts, subscriber ids, and patterns only: never payloads,
+   * error objects, or project functions.
+   */
+  projectErrors?: {
+    total: number;
+    bySubscriber: Array<{ subscriberId: string; pattern: string; failures: number }>;
+  };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -1537,6 +1550,68 @@ function checkTransformErrors(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkProjectErrors(input: DoctorInput): HealthCheck {
+  // EB-662: a throwing delivery-side projection middleware
+  // (SubscribeOptions.project, EB-144) is counted in
+  // getStats().projectErrors / ProjectionStat.projectErrors and rides
+  // the same failure path as a throwing handler. Those failures never
+  // reached the doctor, so a projection that throws on every delivery
+  // starved its subscriber of usable payloads while
+  // exportBusHealth() reported healthy (with no health probe armed,
+  // nothing graded it at all) — the delivery-side twin of the
+  // publish-side gap EB-658 closed for transform middleware. Same
+  // cumulative family as EB-646/649/651/652/656/658: any total above
+  // zero warns and does not auto-clear, with no threshold, and it
+  // never fails: the bus itself is serving, only the affected
+  // subscribers' deliveries are failing. Detail lists the worst
+  // subscribers first, truncated like checkTransformErrors. Counts,
+  // subscriber ids, and patterns only — never payloads, error
+  // objects, or project functions. Read-only: projection evaluation
+  // and redelivery/DLQ-nack semantics are unchanged.
+  const projectErrors = input.projectErrors;
+  if (projectErrors === undefined) {
+    return {
+      name: 'project-errors',
+      status: 'pass',
+      detail:
+        'no projection middleware errors: no counters in this snapshot (it predates EB-662; live stats always carry them, zero when no SubscribeOptions.project function has thrown)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = projectErrors;
+  if (total === 0) {
+    return {
+      name: 'project-errors',
+      status: 'pass',
+      detail:
+        'no projection middleware errors: 0 deliverie(s) failed in a throwing SubscribeOptions.project function since start',
+      suggestion: 'none',
+    };
+  }
+  const bySubscriber = projectErrors.bySubscriber
+    .filter((row) => row.failures > 0)
+    .sort(
+      (a, b) =>
+        b.failures - a.failures || a.subscriberId.localeCompare(b.subscriberId),
+    );
+  const shown = bySubscriber.slice(0, 5);
+  const parts = shown.map(
+    (row) =>
+      `subscriber "${row.subscriberId}" (pattern "${row.pattern}"): ${row.failures} failure(s)`,
+  );
+  const subscriberDetail =
+    parts.length === 0
+      ? ''
+      : `${bySubscriber.length > shown.length ? ` (showing ${shown.length} of ${bySubscriber.length} subscriber(s))` : ''}: ${parts.join('; ')}`;
+  return {
+    name: 'project-errors',
+    status: 'warn',
+    detail: `projection middleware errors since start: ${total} deliverie(s) failed in a throwing SubscribeOptions.project function — the throw rides the same failure path as a throwing handler, so the affected subscribers never received a usable payload${subscriberDetail}`,
+    suggestion:
+      'inspect the SubscribeOptions.project function registered for the listed subscribers and fix the throwing projection — the counter is cumulative and does not auto-clear — and compare getStats().projectErrors',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -1705,6 +1780,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkRebalanceListenerErrors(input),
     checkAuthzDenied(input),
     checkTransformErrors(input),
+    checkProjectErrors(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

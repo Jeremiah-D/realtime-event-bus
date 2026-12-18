@@ -8167,6 +8167,15 @@ Checks, in order:
   threshold and never a failure; the detail lists the worst topics
   first, truncated, and carries counts and topic names only — never
   payloads, error objects, or transform functions.
+- `project-errors` — deliveries failed by a throwing delivery-side
+  projection middleware (`SubscribeOptions.project`, EB-144) warn on
+  any count since start: the throw rides the same failure path as a
+  throwing handler, so a projection that throws on every delivery
+  otherwise starves its subscriber of usable payloads while the bus
+  reports healthy. Cumulative, with no threshold and never a
+  failure; the detail lists the worst subscribers first, truncated,
+  and carries counts, subscriber ids, and patterns only — never
+  payloads, error objects, or project functions.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck
