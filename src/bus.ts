@@ -20568,7 +20568,12 @@ export class EventBus {
       this.durableLogMaxAgeMs = options.durableLogMaxAgeMs;
       this.durableLogMaxBytesPerTopic = options.durableLogMaxBytesPerTopic;
       this.durableLogKeyCompaction = options.durableLogKeyCompaction ?? false;
-      this.durableLogSegmentRotation = options.durableLogSegmentRotation;
+      // EB-663: copy, so a caller mutating its options object after
+      // construction cannot move the live triggers the readback reports.
+      this.durableLogSegmentRotation =
+        options.durableLogSegmentRotation === undefined
+          ? undefined
+          : { ...options.durableLogSegmentRotation };
       this.durableLogEncryptor = options.durableLogEncryptor;
       // EB-399: remember the construction-time offload client so a
       // same-client revision is a no-op (the client itself is never
@@ -27885,6 +27890,27 @@ export class EventBus {
     for (const child of this.namespaceLogs.values()) {
       child.clearTopicSegmentRotations();
     }
+  }
+
+  /**
+   * Returns the live bus-global durable-log segment-rotation triggers
+   * (EB-663): `undefined` means rotation is not configured (no
+   * durable log, or a log constructed without
+   * `durableLogSegmentRotation` and not yet enabled live). This is
+   * the value per-topic (EB-615) and per-namespace (EB-620) overrides
+   * fall back to when they read `undefined`, so operators can
+   * reconcile the effective triggers and verify a
+   * `setDurableLogSegmentRotation` revision landed without replaying
+   * the `durable_log_segment_rotation_revised` audit log. Overrides
+   * never move this root reading; a global move clears them and this
+   * reading reports the new triggers. The returned object is a fresh
+   * copy, so mutating it cannot move the live triggers. Read-only:
+   * no audit entry.
+   */
+  getDurableLogSegmentRotation(): SegmentRotationOptions | undefined {
+    return this.durableLogSegmentRotation === undefined
+      ? undefined
+      : { ...this.durableLogSegmentRotation };
   }
 
   setDurableLogSegmentRotation(patch: SegmentRotationOptions, actor = 'system'): void {

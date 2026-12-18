@@ -1255,7 +1255,10 @@ library.
   (EB-566): the pre-existing live file becomes the new segment's first
   segment — its entry count and first record's seq / timestamp seed the
   segment identity, so the next append is judged against the real stored
-  history. Trigger a rotation on demand with
+  history. Read the live bus-global triggers back with
+  `getDurableLogSegmentRotation()` (EB-663): `undefined` when rotation
+  is not configured, otherwise a fresh copy of the triggers the
+  per-topic and per-namespace overrides fall back to. Trigger a rotation on demand with
   `triggerDurableLogSegmentRotation(topic?, actor?)` (EB-572): it seals
   the live segment of one topic — or of every topic with live records
   when no topic is given — at once, so a maintenance window can close
