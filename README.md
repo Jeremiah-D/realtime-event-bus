@@ -7030,8 +7030,11 @@ subscribers, allowed lateness, compression, signing-key metadata, alias,
 route, partitions, publish sampling rate `sampleRate` — the
 `setTopicSampleRate` drop rate in `[0, 1]`, EB-657 — and the admission
 dead-letter rule `admissionDlq` — the `setTopicDeadLetterTopic`
-`{ dlqTopic, retentionMs? }` routing for rejected publishes, EB-659)
-export as one JSON-safe snapshot (`v: 1`).
+`{ dlqTopic, retentionMs? }` routing for rejected publishes, EB-659 —
+and the per-topic byte caps `maxMessageBytes` / `maxPayloadBytes` —
+the `setTopicMaxMessageBytes` / `setTopicMaxPayloadBytes` admission
+limits, EB-660; the bus-level default byte caps are not in the
+snapshot) export as one JSON-safe snapshot (`v: 1`).
 
 ```ts
 const snapshot = bus.exportBusConfig();

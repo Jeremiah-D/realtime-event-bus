@@ -87789,6 +87789,8 @@ export class EventBus {
       this.compressionRules,
       this.sampleRules,
       this.admissionDlqRules,
+      this.maxMessageBytesRules,
+      this.maxPayloadBytesRules,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -87851,6 +87853,10 @@ export class EventBus {
             : { retentionMs: admissionDlq.retentionMs }),
         };
       }
+      const maxMessageBytes = this.maxMessageBytesRules.get(pattern);
+      if (maxMessageBytes !== undefined) rule.maxMessageBytes = maxMessageBytes;
+      const maxPayloadBytes = this.maxPayloadBytesRules.get(pattern);
+      if (maxPayloadBytes !== undefined) rule.maxPayloadBytes = maxPayloadBytes;
       topicRules[pattern] = rule;
     }
     const namespaces: Record<string, NamespaceConfig> = {};
@@ -88078,6 +88084,14 @@ export class EventBus {
         );
         return;
       }
+      case 'maxMessageBytes':
+        if (after === undefined) this.clearTopicMaxMessageBytes(pattern);
+        else this.setTopicMaxMessageBytes(pattern, after as number);
+        return;
+      case 'maxPayloadBytes':
+        if (after === undefined) this.clearTopicMaxPayloadBytes(pattern);
+        else this.setTopicMaxPayloadBytes(pattern, after as number);
+        return;
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;
         if (a === undefined) {

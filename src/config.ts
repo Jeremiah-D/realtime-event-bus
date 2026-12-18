@@ -18,7 +18,9 @@
  *   *metadata* (key ids + grace window — never key material), topic
  *   alias, topic route, partition count, publish sampling rate
  *   (`sampleRate`, EB-657), admission dead-letter rule
- *   (`admissionDlq`, EB-659).
+ *   (`admissionDlq`, EB-659), per-topic message/payload byte caps
+ *   (`maxMessageBytes` / `maxPayloadBytes`, EB-660). The bus-level
+ *   default byte caps are a separate layer and are not snapshotted.
  *
  * Deliberately NOT covered: schema validators and route predicates are
  * functions and cannot be serialized — a snapshot round-trips data, never
@@ -116,6 +118,18 @@ export interface TopicRuleConfig {
    * `setTopicDeadLetterTopic`. Absent means no admission DLQ routing.
    */
   admissionDlq?: TopicAdmissionDlqConfig;
+  /**
+   * Per-topic message-size cap in bytes (EB-660), as stored by
+   * `setTopicMaxMessageBytes`. Absent means no per-topic cap; the
+   * bus-level default cap is not part of a snapshot.
+   */
+  maxMessageBytes?: number;
+  /**
+   * Per-topic payload-size cap in bytes (EB-660), as stored by
+   * `setTopicMaxPayloadBytes`. Absent means no per-topic cap; the
+   * bus-level default cap is not part of a snapshot.
+   */
+  maxPayloadBytes?: number;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -375,6 +389,13 @@ function assertTopicRule(rule: unknown, where: string): void {
       }
     }
   }
+  for (const key of ['maxMessageBytes', 'maxPayloadBytes'] as const) {
+    if (r[key] !== undefined && (!Number.isInteger(r[key]) || (r[key] as number) <= 0)) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.${key} must be a positive integer number of bytes`,
+      );
+    }
+  }
 }
 
 /**
@@ -422,6 +443,8 @@ export function diffConfigSnapshots(
     'partitions',
     'sampleRate',
     'admissionDlq',
+    'maxMessageBytes',
+    'maxPayloadBytes',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;
