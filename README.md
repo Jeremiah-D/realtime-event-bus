@@ -8150,6 +8150,15 @@ Checks, in order:
   carries the count only — never the pattern, publisher, or payload
   of a denied operation. The `onAuthzDenied` audit events carry the
   per-denial detail.
+- `transform-errors` — publishes refused fail-fast by a throwing
+  publish-side transform middleware chain (`setTopicTransforms`,
+  EB-147) warn on any count since start: the error is rethrown to the
+  publisher with zero side effects, so a transform that throws on
+  every matching publish otherwise silently refuses all traffic on
+  its topic while the bus reports healthy. Cumulative, with no
+  threshold and never a failure; the detail lists the worst topics
+  first, truncated, and carries counts and topic names only — never
+  payloads, error objects, or transform functions.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

@@ -300,6 +300,19 @@ export interface DoctorInput {
    */
   authzDenied?: number;
   /**
+   * Publish-side transform middleware errors (EB-658): the global
+   * `getStats().transformErrors` total plus the per-topic rows
+   * (`TopicStats.transformErrors`) that are above zero. Live stats
+   * always carry the total (zero when no `setTopicTransforms` chain
+   * has thrown), so absent means only an old snapshot. Counts and
+   * topic names only: never payloads, error objects, or transform
+   * functions.
+   */
+  transformErrors?: {
+    total: number;
+    byTopic: Array<{ topic: string; failures: number }>;
+  };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -1470,6 +1483,60 @@ function checkAuthzDenied(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkTransformErrors(input: DoctorInput): HealthCheck {
+  // EB-658: a throwing publish-side transform middleware
+  // (setTopicTransforms, EB-147) is counted in
+  // getStats().transformErrors / TopicStats.transformErrors and then
+  // rethrown, so the publish fails fast with zero side effects. Those
+  // failures never reached the doctor, so a transform that throws on
+  // every matching publish silently refused all traffic on its topic
+  // while exportBusHealth() reported healthy, unlike the signature /
+  // migration / decrypt failure counters that already grade here.
+  // Same cumulative family as EB-646/649/651/652/656: any total above
+  // zero warns and does not auto-clear, with no threshold, and it
+  // never fails: the bus itself is serving, only publishes on the
+  // affected topics are refused. Detail lists the worst topics first,
+  // truncated like checkDecryptFailures. Counts and topic names only
+  // — never payloads, error objects, or transform functions.
+  // Read-only: transform execution and rethrow semantics unchanged.
+  const transformErrors = input.transformErrors;
+  if (transformErrors === undefined) {
+    return {
+      name: 'transform-errors',
+      status: 'pass',
+      detail:
+        'no transform middleware errors: no counters in this snapshot (it predates EB-658; live stats always carry them, zero when no setTopicTransforms chain has thrown)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = transformErrors;
+  if (total === 0) {
+    return {
+      name: 'transform-errors',
+      status: 'pass',
+      detail:
+        'no transform middleware errors: 0 publish(es) refused by a throwing setTopicTransforms chain since start',
+      suggestion: 'none',
+    };
+  }
+  const byTopic = transformErrors.byTopic
+    .filter((row) => row.failures > 0)
+    .sort((a, b) => b.failures - a.failures || a.topic.localeCompare(b.topic));
+  const shown = byTopic.slice(0, 5);
+  const parts = shown.map((row) => `topic "${row.topic}": ${row.failures} failure(s)`);
+  const topicDetail =
+    parts.length === 0
+      ? ''
+      : `${byTopic.length > shown.length ? ` (showing ${shown.length} of ${byTopic.length} topic(s))` : ''}: ${parts.join('; ')}`;
+  return {
+    name: 'transform-errors',
+    status: 'warn',
+    detail: `transform middleware errors since start: ${total} publish(es) refused fail-fast by a throwing setTopicTransforms chain — the error is rethrown to the publisher with zero side effects, so matching publishes never reached subscribers${topicDetail}`,
+    suggestion:
+      'inspect the setTopicTransforms middleware registered for the listed topics and fix the throwing transform — the counter is cumulative and does not auto-clear — and compare getStats().transformErrors',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -1637,6 +1704,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkDecryptFailures(input),
     checkRebalanceListenerErrors(input),
     checkAuthzDenied(input),
+    checkTransformErrors(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

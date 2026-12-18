@@ -82736,6 +82736,14 @@ export class EventBus {
       // EB-656: count only — never the pattern, publisher, or
       // payload of a denied operation.
       authzDenied: stats.authzDenied,
+      // EB-658: total plus per-topic rows above zero — counts and
+      // topic names only, never payloads or error objects.
+      transformErrors: {
+        total: stats.transformErrors,
+        byTopic: stats.topics
+          .filter((row) => row.transformErrors > 0)
+          .map((row) => ({ topic: row.topic, failures: row.transformErrors })),
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

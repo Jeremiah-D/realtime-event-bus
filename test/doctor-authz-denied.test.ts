@@ -95,12 +95,12 @@ test('a single denial already warns (no threshold, never fail)', () => {
 test('the check sits after rebalance-listener-errors in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 25);
+  assert.equal(names.length, 26);
   assert.equal(
     names.indexOf('authz-denied'),
     names.indexOf('rebalance-listener-errors') + 1,
   );
-  assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('authz-denied') + 1);
+  assert.equal(names.indexOf('transform-errors'), names.indexOf('authz-denied') + 1);
 });
 
 test('bus integration: an ACL-denied publish counts into the doctor, count only', async () => {
