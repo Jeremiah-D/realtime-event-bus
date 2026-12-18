@@ -17,7 +17,8 @@
  *   max subscribers, allowed lateness, compression rule, signing-key
  *   *metadata* (key ids + grace window — never key material), topic
  *   alias, topic route, partition count, publish sampling rate
- *   (`sampleRate`, EB-657).
+ *   (`sampleRate`, EB-657), admission dead-letter rule
+ *   (`admissionDlq`, EB-659).
  *
  * Deliberately NOT covered: schema validators and route predicates are
  * functions and cannot be serialized — a snapshot round-trips data, never
@@ -78,6 +79,19 @@ export interface TopicRouteConfig {
 }
 
 /**
+ * Admission dead-letter rule, as stored by `setTopicDeadLetterTopic`
+ * (EB-139): rejected publishes' diagnostic records fan out to
+ * `dlqTopic`, optionally with an independent per-record retention.
+ * Pure data — no function, no secret — so it round-trips in a snapshot
+ * (EB-659).
+ */
+export interface TopicAdmissionDlqConfig {
+  dlqTopic: string;
+  /** Independent DLQ-record retention, when the rule was set with one. */
+  retentionMs?: number;
+}
+
+/**
  * The declarative rule set for one topic pattern. Every field is
  * optional — absent means "no rule of this kind".
  */
@@ -97,6 +111,11 @@ export interface TopicRuleConfig {
    * `setTopicSampleRate` (EB-657). Absent means no sampling rule.
    */
   sampleRate?: number;
+  /**
+   * Admission dead-letter rule (EB-659), as stored by
+   * `setTopicDeadLetterTopic`. Absent means no admission DLQ routing.
+   */
+  admissionDlq?: TopicAdmissionDlqConfig;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -337,6 +356,25 @@ function assertTopicRule(rule: unknown, where: string): void {
       throw new TypeError(`invalid bus config snapshot: ${where}.route must have a string dst`);
     }
   }
+  if (r.admissionDlq !== undefined) {
+    if (!isRecord(r.admissionDlq)) {
+      throw new TypeError(`invalid bus config snapshot: ${where}.admissionDlq must be an object`);
+    }
+    const dlq = r.admissionDlq as Record<string, unknown>;
+    if (typeof dlq.dlqTopic !== 'string' || dlq.dlqTopic.length === 0) {
+      throw new TypeError(
+        `invalid bus config snapshot: ${where}.admissionDlq.dlqTopic must be a non-empty string`,
+      );
+    }
+    if (dlq.retentionMs !== undefined) {
+      assertFiniteNumber(dlq.retentionMs, `${where}.admissionDlq.retentionMs`);
+      if ((dlq.retentionMs as number) <= 0) {
+        throw new RangeError(
+          `invalid bus config snapshot: ${where}.admissionDlq.retentionMs must be a positive finite number`,
+        );
+      }
+    }
+  }
 }
 
 /**
@@ -383,6 +421,7 @@ export function diffConfigSnapshots(
     'route',
     'partitions',
     'sampleRate',
+    'admissionDlq',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;

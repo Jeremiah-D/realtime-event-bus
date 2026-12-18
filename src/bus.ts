@@ -217,6 +217,7 @@ import {
   type ConfigChange,
   type ConfigDrift,
   type NamespaceConfig,
+  type TopicAdmissionDlqConfig,
   type TopicCompressionConfig,
   type TopicRateLimitConfig,
   type TopicRuleConfig,
@@ -636,6 +637,7 @@ export type {
   ConfigChange,
   ConfigDrift,
   NamespaceConfig,
+  TopicAdmissionDlqConfig,
   TopicAliasConfig,
   TopicCompressionConfig,
   TopicRateLimitConfig,
@@ -87786,6 +87788,7 @@ export class EventBus {
       this.topicRoutes,
       this.compressionRules,
       this.sampleRules,
+      this.admissionDlqRules,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -87839,6 +87842,15 @@ export class EventBus {
       if (partitions !== undefined) rule.partitions = partitions;
       const sampleRate = this.sampleRules.get(pattern);
       if (sampleRate !== undefined) rule.sampleRate = sampleRate;
+      const admissionDlq = this.admissionDlqRules.get(pattern);
+      if (admissionDlq !== undefined) {
+        rule.admissionDlq = {
+          dlqTopic: admissionDlq.dlqTopic,
+          ...(admissionDlq.retentionMs === undefined
+            ? {}
+            : { retentionMs: admissionDlq.retentionMs }),
+        };
+      }
       topicRules[pattern] = rule;
     }
     const namespaces: Record<string, NamespaceConfig> = {};
@@ -88053,6 +88065,19 @@ export class EventBus {
         if (after === undefined) this.clearTopicSampleRate(pattern);
         else this.setTopicSampleRate(pattern, after as number);
         return;
+      case 'admissionDlq': {
+        const a = after as TopicAdmissionDlqConfig | undefined;
+        if (a === undefined) {
+          this.clearTopicDeadLetterTopic(pattern);
+          return;
+        }
+        this.setTopicDeadLetterTopic(
+          pattern,
+          a.dlqTopic,
+          a.retentionMs === undefined ? undefined : { retentionMs: a.retentionMs },
+        );
+        return;
+      }
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;
         if (a === undefined) {

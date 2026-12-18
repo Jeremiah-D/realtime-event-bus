@@ -7028,8 +7028,10 @@ registrations, per-publisher rate limits, durable-log retention, and the
 per-topic rule tables (TTL, retained, publish rate limit, max
 subscribers, allowed lateness, compression, signing-key metadata, alias,
 route, partitions, publish sampling rate `sampleRate` — the
-`setTopicSampleRate` drop rate in `[0, 1]`, EB-657) export as one
-JSON-safe snapshot (`v: 1`).
+`setTopicSampleRate` drop rate in `[0, 1]`, EB-657 — and the admission
+dead-letter rule `admissionDlq` — the `setTopicDeadLetterTopic`
+`{ dlqTopic, retentionMs? }` routing for rejected publishes, EB-659)
+export as one JSON-safe snapshot (`v: 1`).
 
 ```ts
 const snapshot = bus.exportBusConfig();
