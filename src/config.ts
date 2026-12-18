@@ -19,7 +19,8 @@
  *   alias, topic route, partition count, publish sampling rate
  *   (`sampleRate`, EB-657), admission dead-letter rule
  *   (`admissionDlq`, EB-659), per-topic message/payload byte caps
- *   (`maxMessageBytes` / `maxPayloadBytes`, EB-660). The bus-level
+ *   (`maxMessageBytes` / `maxPayloadBytes`, EB-660), retained-snapshot
+ *   freshness bound (`retainedTtlMs`, EB-661). The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
  * Deliberately NOT covered: schema validators and route predicates are
@@ -130,6 +131,13 @@ export interface TopicRuleConfig {
    * bus-level default cap is not part of a snapshot.
    */
   maxPayloadBytes?: number;
+  /**
+   * Retained-snapshot freshness bound in milliseconds (EB-661), as
+   * stored by `setTopicRetainedTtl`. Absent means no freshness bound;
+   * `0` is a real rule (store-then-immediately-expire) and must
+   * round-trip, so export/apply distinguish it from absence.
+   */
+  retainedTtlMs?: number;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -389,6 +397,14 @@ function assertTopicRule(rule: unknown, where: string): void {
       }
     }
   }
+  if (r.retainedTtlMs !== undefined) {
+    assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
+    if ((r.retainedTtlMs as number) < 0) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.retainedTtlMs must be a non-negative finite number`,
+      );
+    }
+  }
   for (const key of ['maxMessageBytes', 'maxPayloadBytes'] as const) {
     if (r[key] !== undefined && (!Number.isInteger(r[key]) || (r[key] as number) <= 0)) {
       throw new RangeError(
@@ -445,6 +461,7 @@ export function diffConfigSnapshots(
     'admissionDlq',
     'maxMessageBytes',
     'maxPayloadBytes',
+    'retainedTtlMs',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;

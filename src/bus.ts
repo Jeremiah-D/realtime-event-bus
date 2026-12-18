@@ -87791,6 +87791,7 @@ export class EventBus {
       this.admissionDlqRules,
       this.maxMessageBytesRules,
       this.maxPayloadBytesRules,
+      this.retainedTtlRules,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -87857,6 +87858,11 @@ export class EventBus {
       if (maxMessageBytes !== undefined) rule.maxMessageBytes = maxMessageBytes;
       const maxPayloadBytes = this.maxPayloadBytesRules.get(pattern);
       if (maxPayloadBytes !== undefined) rule.maxPayloadBytes = maxPayloadBytes;
+      // Direct map read, not the match-resolved getter: the snapshot
+      // carries the rule as registered for this exact pattern, and 0
+      // (store-then-immediately-expire) must be written out.
+      const retainedTtlMs = this.retainedTtlRules.get(pattern);
+      if (retainedTtlMs !== undefined) rule.retainedTtlMs = retainedTtlMs;
       topicRules[pattern] = rule;
     }
     const namespaces: Record<string, NamespaceConfig> = {};
@@ -88091,6 +88097,10 @@ export class EventBus {
       case 'maxPayloadBytes':
         if (after === undefined) this.clearTopicMaxPayloadBytes(pattern);
         else this.setTopicMaxPayloadBytes(pattern, after as number);
+        return;
+      case 'retainedTtlMs':
+        if (after === undefined) this.clearTopicRetainedTtl(pattern);
+        else this.setTopicRetainedTtl(pattern, after as number);
         return;
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;

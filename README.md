@@ -7034,7 +7034,10 @@ dead-letter rule `admissionDlq` — the `setTopicDeadLetterTopic`
 and the per-topic byte caps `maxMessageBytes` / `maxPayloadBytes` —
 the `setTopicMaxMessageBytes` / `setTopicMaxPayloadBytes` admission
 limits, EB-660; the bus-level default byte caps are not in the
-snapshot) export as one JSON-safe snapshot (`v: 1`).
+snapshot — and the retained-snapshot freshness bound `retainedTtlMs`
+— the `setTopicRetainedTtl` bound, EB-661, where `0` round-trips as a
+real store-then-immediately-expire rule, distinct from no bound)
+export as one JSON-safe snapshot (`v: 1`).
 
 ```ts
 const snapshot = bus.exportBusConfig();
