@@ -28606,6 +28606,27 @@ export class EventBus {
   }
 
   /**
+   * Returns the live bus-global durable-log S3 offload local-retain
+   * segment count (EB-669): `undefined` means there is no count to
+   * read (no durable log, or a log without S3 offload installed) —
+   * unlike the setter, reading never throws. `Infinity` (the
+   * construction default, full retention) reads back as `Infinity`.
+   * This is the value per-topic overrides (EB-613) fall back to when
+   * they read `undefined`, so operators can reconcile the effective
+   * count and verify a `setDurableLogRetainLocalSegments` revision
+   * landed without replaying the
+   * `durable_log_retain_local_segments_revised` audit log or reading
+   * `getStats().durableLog.retainLocalSegments` apart. Per-topic
+   * overrides and per-namespace revisions (EB-590) never move this
+   * root reading; a global revision moves it (and fans out to every
+   * namespace child log with offload installed). Read-only: no audit
+   * entry.
+   */
+  getDurableLogRetainLocalSegments(): number | undefined {
+    return this.durableLog?.currentRetainLocalSegments();
+  }
+
+  /**
    * (EB-362): `setDurableLogRetainLocalSegments(retainLocalSegments, actor?)`
    * retunes the durable log's S3 offload local-retain segment count
    * live — how many newest archived segments per topic stay local
@@ -28635,7 +28656,8 @@ export class EventBus {
    * `durable_log_retain_local_segments_revised` (with the previous and
    * new counts in `detail`; `Infinity` is recorded as `null`, since
    * JSON has no `Infinity`). The live count is visible in
-   * `getStats().durableLog.retainLocalSegments`.
+   * `getStats().durableLog.retainLocalSegments` and read back
+   * directly with `getDurableLogRetainLocalSegments()` (EB-669).
    *
    * Fail-closed: a bus with no durable log — neither constructed with `durableLogDir` nor enabled live via `setDurableLog` (EB-567) — has none to
    * retune and throws `RangeError` — unlike the construction-time
