@@ -8198,6 +8198,16 @@ Checks, in order:
   failure; the detail lists the worst topics first, truncated, and
   carries counts and topic names only — never payloads or lineage
   hops.
+- `sequence-gaps` — sequence numbers subscribers observed missing
+  (messages shed by backpressure, expired by TTL, or shed by topic
+  rate limiting; redeliveries never count) warn on any count since
+  start: a subscriber silently losing messages to a too-small queue
+  otherwise only shows as a rising `getStats().sequenceGaps`
+  counter while the bus reports healthy. Cumulative, with no
+  threshold and never a failure; the detail lists the worst topics
+  first, truncated, and carries counts and topic names only —
+  never payloads. The suggestion points at `droppedMessages`,
+  `expiredMessages`, and `rateLimitedMessages` for the cause.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

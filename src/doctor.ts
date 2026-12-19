@@ -340,6 +340,22 @@ export interface DoctorInput {
     byTopic: Array<{ topic: string; failures: number }>;
   };
   /**
+   * Subscriber sequence gaps (EB-668): the global
+   * `getStats().sequenceGaps` total plus the per-topic rows
+   * (`TopicStats.sequenceGaps`) that are above zero — sequence
+   * numbers a subscriber observed missing when a later delivery
+   * arrived, summed across subscribers. Messages shed by
+   * backpressure, expired by TTL, or shed by topic rate limiting
+   * surface here; redeliveries never count. Live stats always carry
+   * the total (zero when no subscriber has observed a missing
+   * sequence number), so absent means only an old snapshot. Counts
+   * and topic names only: never payloads.
+   */
+  sequenceGaps?: {
+    total: number;
+    byTopic: Array<{ topic: string; gaps: number }>;
+  };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -1682,6 +1698,61 @@ function checkLineageCycleRejections(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkSequenceGaps(input: DoctorInput): HealthCheck {
+  // EB-668: a sequence number a subscriber never received — shed by
+  // backpressure, expired by TTL, or shed by topic rate limiting —
+  // is counted in getStats().sequenceGaps /
+  // TopicStats.sequenceGaps when a later delivery exposes the jump
+  // (redeliveries never count). Those gaps never reached the doctor,
+  // so a subscriber silently losing messages to a too-small queue
+  // kept exportBusHealth() reporting healthy, unlike the signature /
+  // migration / decrypt / transform / project / lineage counters
+  // that already grade here. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665: any total above zero warns
+  // and does not auto-clear, with no threshold, and it never fails:
+  // the bus itself is serving, only the affected subscribers missed
+  // messages. Detail lists the worst topics first, truncated like
+  // checkLineageCycleRejections. Counts and topic names only —
+  // never payloads. Read-only: gap detection, baselines, and epoch
+  // semantics are unchanged.
+  const sequenceGaps = input.sequenceGaps;
+  if (sequenceGaps === undefined) {
+    return {
+      name: 'sequence-gaps',
+      status: 'pass',
+      detail:
+        'no sequence gaps: no counters in this snapshot (it predates EB-668; live stats always carry them, zero when no subscriber has observed a missing sequence number)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = sequenceGaps;
+  if (total === 0) {
+    return {
+      name: 'sequence-gaps',
+      status: 'pass',
+      detail:
+        'no sequence gaps: 0 missing sequence number(s) observed by subscribers since start',
+      suggestion: 'none',
+    };
+  }
+  const byTopic = sequenceGaps.byTopic
+    .filter((row) => row.gaps > 0)
+    .sort((a, b) => b.gaps - a.gaps || a.topic.localeCompare(b.topic));
+  const shown = byTopic.slice(0, 5);
+  const parts = shown.map((row) => `topic "${row.topic}": ${row.gaps} gap(s)`);
+  const topicDetail =
+    parts.length === 0
+      ? ''
+      : `${byTopic.length > shown.length ? ` (showing ${shown.length} of ${byTopic.length} topic(s))` : ''}: ${parts.join('; ')}`;
+  return {
+    name: 'sequence-gaps',
+    status: 'warn',
+    detail: `sequence gaps since start: ${total} missing sequence number(s) observed by subscribers — messages shed by backpressure, expired by TTL, or shed by topic rate limiting never reached the affected subscribers${topicDetail}`,
+    suggestion:
+      'inspect the listed topics for backpressure shedding, TTL expiry, or topic rate limiting — compare droppedMessages, expiredMessages, and rateLimitedMessages for the cause; the counter is cumulative and does not auto-clear — and compare getStats().sequenceGaps',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -1852,6 +1923,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkTransformErrors(input),
     checkProjectErrors(input),
     checkLineageCycleRejections(input),
+    checkSequenceGaps(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

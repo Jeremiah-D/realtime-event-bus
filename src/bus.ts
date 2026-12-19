@@ -82811,6 +82811,14 @@ export class EventBus {
           .filter((row) => row.lineageCycleRejections > 0)
           .map((row) => ({ topic: row.topic, failures: row.lineageCycleRejections })),
       },
+      // EB-668: total plus per-topic rows above zero — counts and
+      // topic names only, never payloads.
+      sequenceGaps: {
+        total: stats.sequenceGaps,
+        byTopic: stats.topics
+          .filter((row) => row.sequenceGaps > 0)
+          .map((row) => ({ topic: row.topic, gaps: row.sequenceGaps })),
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

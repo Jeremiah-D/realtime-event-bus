@@ -95,7 +95,7 @@ test('a single denial already warns (no threshold, never fail)', () => {
 test('the check sits after rebalance-listener-errors in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 28);
+  assert.equal(names.length, 29);
   assert.equal(
     names.indexOf('authz-denied'),
     names.indexOf('rebalance-listener-errors') + 1,
