@@ -7041,7 +7041,11 @@ the `setTopicMaxMessageBytes` / `setTopicMaxPayloadBytes` admission
 limits, EB-660; the bus-level default byte caps are not in the
 snapshot — and the retained-snapshot freshness bound `retainedTtlMs`
 — the `setTopicRetainedTtl` bound, EB-661, where `0` round-trips as a
-real store-then-immediately-expire rule, distinct from no bound)
+real store-then-immediately-expire rule, distinct from no bound —
+and the per-key publish rate limit `keyRateLimit` — the
+`setKeyRateLimit` `{ messagesPerSec, burst }` hot-key gate, EB-666,
+exported with the burst default already filled in, coexisting with
+the per-topic `rateLimit` on the same pattern)
 export as one JSON-safe snapshot (`v: 1`).
 
 ```ts

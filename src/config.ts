@@ -20,7 +20,8 @@
  *   (`sampleRate`, EB-657), admission dead-letter rule
  *   (`admissionDlq`, EB-659), per-topic message/payload byte caps
  *   (`maxMessageBytes` / `maxPayloadBytes`, EB-660), retained-snapshot
- *   freshness bound (`retainedTtlMs`, EB-661). The bus-level
+ *   freshness bound (`retainedTtlMs`, EB-661), per-key publish rate
+ *   limit (`keyRateLimit`, EB-666). The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
  * Deliberately NOT covered: schema validators and route predicates are
@@ -138,6 +139,14 @@ export interface TopicRuleConfig {
    * round-trip, so export/apply distinguish it from absence.
    */
   retainedTtlMs?: number;
+  /**
+   * Per-(topic, key) publish rate limit (EB-666), as stored by
+   * `setKeyRateLimit`. Pure data (`{ messagesPerSec, burst }` with the
+   * burst default already filled in), so it round-trips exactly.
+   * Absent means no per-key limit; the per-topic `rateLimit` is a
+   * separate gate and may coexist on the same pattern.
+   */
+  keyRateLimit?: TopicRateLimitConfig;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -337,6 +346,7 @@ function assertTopicRule(rule: unknown, where: string): void {
     throw new TypeError(`invalid bus config snapshot: ${where}.retained must be a boolean`);
   }
   if (r.rateLimit !== undefined) assertRateLimit(r.rateLimit, `${where}.rateLimit`);
+  if (r.keyRateLimit !== undefined) assertRateLimit(r.keyRateLimit, `${where}.keyRateLimit`);
   if (r.maxSubscribers !== undefined) assertFiniteNumber(r.maxSubscribers, `${where}.maxSubscribers`);
   if (r.allowedLatenessMs !== undefined) assertFiniteNumber(r.allowedLatenessMs, `${where}.allowedLatenessMs`);
   if (r.partitions !== undefined) assertFiniteNumber(r.partitions, `${where}.partitions`);
@@ -462,6 +472,7 @@ export function diffConfigSnapshots(
     'maxMessageBytes',
     'maxPayloadBytes',
     'retainedTtlMs',
+    'keyRateLimit',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;

@@ -87857,6 +87857,7 @@ export class EventBus {
       this.maxMessageBytesRules,
       this.maxPayloadBytesRules,
       this.retainedTtlRules,
+      this.keyRateLimitRules,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -87928,6 +87929,13 @@ export class EventBus {
       // (store-then-immediately-expire) must be written out.
       const retainedTtlMs = this.retainedTtlRules.get(pattern);
       if (retainedTtlMs !== undefined) rule.retainedTtlMs = retainedTtlMs;
+      const keyRateLimit = this.keyRateLimitRules.get(pattern);
+      if (keyRateLimit !== undefined) {
+        rule.keyRateLimit = {
+          messagesPerSec: keyRateLimit.messagesPerSec,
+          burst: keyRateLimit.burst,
+        };
+      }
       topicRules[pattern] = rule;
     }
     const namespaces: Record<string, NamespaceConfig> = {};
@@ -88166,6 +88174,16 @@ export class EventBus {
       case 'retainedTtlMs':
         if (after === undefined) this.clearTopicRetainedTtl(pattern);
         else this.setTopicRetainedTtl(pattern, after as number);
+        return;
+      case 'keyRateLimit':
+        if (after === undefined) this.clearKeyRateLimit(pattern);
+        else {
+          const rule = after as TopicRateLimitConfig;
+          this.setKeyRateLimit(pattern, {
+            messagesPerSec: rule.messagesPerSec,
+            burst: rule.burst,
+          });
+        }
         return;
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;
