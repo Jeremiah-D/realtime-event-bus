@@ -87858,6 +87858,7 @@ export class EventBus {
       this.maxPayloadBytesRules,
       this.retainedTtlRules,
       this.keyRateLimitRules,
+      this.watermarkIdleRules,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -87936,6 +87937,10 @@ export class EventBus {
           burst: keyRateLimit.burst,
         };
       }
+      // Direct map read, not the match-resolved idle lookup: the
+      // snapshot carries the rule as registered for this pattern.
+      const watermarkIdleMs = this.watermarkIdleRules.get(pattern);
+      if (watermarkIdleMs !== undefined) rule.watermarkIdleMs = watermarkIdleMs;
       topicRules[pattern] = rule;
     }
     const namespaces: Record<string, NamespaceConfig> = {};
@@ -88184,6 +88189,10 @@ export class EventBus {
             burst: rule.burst,
           });
         }
+        return;
+      case 'watermarkIdleMs':
+        if (after === undefined) this.clearTopicWatermarkIdle(pattern);
+        else this.setTopicWatermarkIdle(pattern, after as number);
         return;
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;

@@ -7045,7 +7045,10 @@ real store-then-immediately-expire rule, distinct from no bound —
 and the per-key publish rate limit `keyRateLimit` — the
 `setKeyRateLimit` `{ messagesPerSec, burst }` hot-key gate, EB-666,
 exported with the burst default already filled in, coexisting with
-the per-topic `rateLimit` on the same pattern)
+the per-topic `rateLimit` on the same pattern — and the watermark
+idle-advancement rule `watermarkIdleMs` — the
+`setTopicWatermarkIdle` quiet-source timeout, EB-667, coexisting
+with `allowedLatenessMs` on the same pattern)
 export as one JSON-safe snapshot (`v: 1`).
 
 ```ts

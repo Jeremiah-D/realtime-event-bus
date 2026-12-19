@@ -21,7 +21,8 @@
  *   (`admissionDlq`, EB-659), per-topic message/payload byte caps
  *   (`maxMessageBytes` / `maxPayloadBytes`, EB-660), retained-snapshot
  *   freshness bound (`retainedTtlMs`, EB-661), per-key publish rate
- *   limit (`keyRateLimit`, EB-666). The bus-level
+ *   limit (`keyRateLimit`, EB-666), watermark idle-advancement rule
+ *   (`watermarkIdleMs`, EB-667). The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
  * Deliberately NOT covered: schema validators and route predicates are
@@ -147,6 +148,16 @@ export interface TopicRuleConfig {
    * separate gate and may coexist on the same pattern.
    */
   keyRateLimit?: TopicRateLimitConfig;
+  /**
+   * Watermark idle-advancement timeout in milliseconds (EB-667), as
+   * stored by `setTopicWatermarkIdle`: a quiet event-time source
+   * advances its watermark after this much silence. Pure data (a
+   * positive finite number), so it round-trips exactly. Absent means
+   * no idle advancement; the sibling event-time rule
+   * `allowedLatenessMs` is a separate setting and may coexist on the
+   * same pattern.
+   */
+  watermarkIdleMs?: number;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -407,6 +418,14 @@ function assertTopicRule(rule: unknown, where: string): void {
       }
     }
   }
+  if (r.watermarkIdleMs !== undefined) {
+    assertFiniteNumber(r.watermarkIdleMs, `${where}.watermarkIdleMs`);
+    if ((r.watermarkIdleMs as number) <= 0) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.watermarkIdleMs must be a positive finite number`,
+      );
+    }
+  }
   if (r.retainedTtlMs !== undefined) {
     assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
     if ((r.retainedTtlMs as number) < 0) {
@@ -473,6 +492,7 @@ export function diffConfigSnapshots(
     'maxPayloadBytes',
     'retainedTtlMs',
     'keyRateLimit',
+    'watermarkIdleMs',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;
