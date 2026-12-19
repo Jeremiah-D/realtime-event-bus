@@ -28483,6 +28483,24 @@ export class EventBus {
   }
 
   /**
+   * Returns the live bus-global durable-log S3 readback-cache bounds
+   * (EB-664): `undefined` means there is no cache to bound (no
+   * durable log, or a log without S3 offload installed). This is the
+   * value per-topic overrides (EB-617) fall back to when they read
+   * `undefined`, so operators can reconcile the effective bounds and
+   * verify a `setDurableLogReadbackCache` revision landed without
+   * replaying the `durable_log_readback_cache_revised` audit log or
+   * reading the two stats fields apart. Per-topic overrides never
+   * move this root reading; a global revision moves it and pinned
+   * topics keep their own bounds. The returned object is a fresh
+   * copy, so mutating it cannot move the live bounds. Read-only: no
+   * audit entry.
+   */
+  getDurableLogReadbackCache(): ReadbackCacheLimits | undefined {
+    return this.durableLog?.currentReadbackCacheLimits();
+  }
+
+  /**
    * (EB-361): `setDurableLogReadbackCache(patch, actor?)` retunes the
    * S3 readback-cache bounds of the durable log live — how many
    * remotely-pulled segments (`readbackCacheMaxSegments`, default 16)

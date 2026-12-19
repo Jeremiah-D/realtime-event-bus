@@ -1434,7 +1434,9 @@ library.
   (least-recently-used first), loosening governs from the next insert; it requires a durable log (constructed with `durableLogDir` or enabled live via `setDurableLog`, EB-567) and a bus with `durableLogSegmentOffload` (constructed with it or enabled live via `setDurableLogSegmentOffload`, EB-571), follows to every namespace child log with offload installed (EB-579), and is audited
   as `durable_log_readback_cache_revised` (old and new bounds); an identical revision is a
   no-op with no audit, and the live bounds are visible in
-  `getStats().durableLog.readbackCacheMaxSegments` / `readbackCacheMaxBytes`. Retune one topic's
+  `getStats().durableLog.readbackCacheMaxSegments` / `readbackCacheMaxBytes` and read back
+  directly with `getDurableLogReadbackCache()` (EB-664; `undefined` with no durable log or no
+  offload — the value per-topic overrides fall back to). Retune one topic's
   cache bounds live with `setTopicDurableLogReadbackCache(topic, patch, actor?)` (EB-617): only
   that topic's remotely-pulled segments cache under its own bounds — sibling topics keep following
   the live global bounds, and an overridden topic no longer follows later global moves (the
