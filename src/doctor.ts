@@ -326,6 +326,20 @@ export interface DoctorInput {
     bySubscriber: Array<{ subscriberId: string; pattern: string; failures: number }>;
   };
   /**
+   * Lineage cycle/depth admission rejections (EB-665): the global
+   * `getStats().lineageCycleRejections` total plus the per-topic rows
+   * (`TopicStats.lineageCycleRejections`) that are above zero — a
+   * publish whose lineage already visited its topic and left it
+   * (forwarding loop) or whose hop count reached `maxLineageHops`.
+   * Live stats always carry the total (zero when no publish has been
+   * lineage-rejected), so absent means only an old snapshot. Counts
+   * and topic names only: never payloads or lineage hops.
+   */
+  lineageCycleRejections?: {
+    total: number;
+    byTopic: Array<{ topic: string; failures: number }>;
+  };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -1612,6 +1626,62 @@ function checkProjectErrors(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkLineageCycleRejections(input: DoctorInput): HealthCheck {
+  // EB-665: a publish rejected at admission because its lineage
+  // already visited the topic and left it (a forwarding loop) or its
+  // hop count reached maxLineageHops is counted in
+  // getStats().lineageCycleRejections /
+  // TopicStats.lineageCycleRejections with zero side effects. Those
+  // rejections never reached the doctor, so a misconfigured forwarding
+  // topology that loops every message back to a visited topic kept
+  // refusing publishes while exportBusHealth() reported healthy,
+  // unlike the signature / migration / decrypt / transform / project
+  // failure counters that already grade here. Same cumulative family
+  // as EB-646/649/651/652/656/658/662: any total above zero warns and
+  // does not auto-clear, with no threshold, and it never fails: the
+  // bus itself is serving, only looped or over-deep publishes are
+  // refused. Detail lists the worst topics first, truncated like
+  // checkTransformErrors. Counts and topic names only — never
+  // payloads or lineage hops. Read-only: lineage admission and
+  // counting semantics are unchanged.
+  const lineageCycleRejections = input.lineageCycleRejections;
+  if (lineageCycleRejections === undefined) {
+    return {
+      name: 'lineage-cycle-rejections',
+      status: 'pass',
+      detail:
+        'no lineage cycle rejections: no counters in this snapshot (it predates EB-665; live stats always carry them, zero when no publish has been lineage-rejected)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = lineageCycleRejections;
+  if (total === 0) {
+    return {
+      name: 'lineage-cycle-rejections',
+      status: 'pass',
+      detail:
+        'no lineage cycle rejections: 0 publish(es) refused for a lineage cycle or hop-depth limit since start',
+      suggestion: 'none',
+    };
+  }
+  const byTopic = lineageCycleRejections.byTopic
+    .filter((row) => row.failures > 0)
+    .sort((a, b) => b.failures - a.failures || a.topic.localeCompare(b.topic));
+  const shown = byTopic.slice(0, 5);
+  const parts = shown.map((row) => `topic "${row.topic}": ${row.failures} rejection(s)`);
+  const topicDetail =
+    parts.length === 0
+      ? ''
+      : `${byTopic.length > shown.length ? ` (showing ${shown.length} of ${byTopic.length} topic(s))` : ''}: ${parts.join('; ')}`;
+  return {
+    name: 'lineage-cycle-rejections',
+    status: 'warn',
+    detail: `lineage cycle rejections since start: ${total} publish(es) refused at admission because the lineage already visited the topic (forwarding loop) or the hop count reached maxLineageHops — refused with zero side effects, so those publishes never reached subscribers${topicDetail}`,
+    suggestion:
+      'inspect the forwarding topology for the listed topics and break the loop (or raise maxLineageHops via setLineage if the chain is legitimately deep) — the counter is cumulative and does not auto-clear — and compare getStats().lineageCycleRejections',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -1781,6 +1851,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkAuthzDenied(input),
     checkTransformErrors(input),
     checkProjectErrors(input),
+    checkLineageCycleRejections(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

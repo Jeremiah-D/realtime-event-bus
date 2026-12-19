@@ -82803,6 +82803,14 @@ export class EventBus {
             failures: row.projectErrors,
           })),
       },
+      // EB-665: total plus per-topic rows above zero — counts and
+      // topic names only, never payloads or lineage hops.
+      lineageCycleRejections: {
+        total: stats.lineageCycleRejections,
+        byTopic: stats.topics
+          .filter((row) => row.lineageCycleRejections > 0)
+          .map((row) => ({ topic: row.topic, failures: row.lineageCycleRejections })),
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,
