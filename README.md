@@ -8218,6 +8218,21 @@ Checks, in order:
   first, truncated, and carries counts and topic names only —
   never payloads. The suggestion points at `droppedMessages`,
   `expiredMessages`, and `rateLimitedMessages` for the cause.
+- `subscriber-oversize-dropped` — deliveries skipped whole for
+  exceeding a subscriber's payload-size cap
+  (`SubscribeOptions.subscriberMaxPayloadBytes`, EB-208) warn on any
+  count since start: the subscriber's per-topic baseline advances
+  over each skip, so the loss produces no sequence gap and stays
+  invisible to `sequence-gaps` — a cap configured too small
+  otherwise only shows as a rising
+  `getStats().subscriberOversizeDropped` counter while the bus
+  reports healthy. Cumulative, with no threshold and never a
+  failure; the detail lists the worst topics first, truncated, and
+  carries counts and topic names only — never payloads. The
+  suggestion points at the `subscriberMaxPayloadBytes`
+  configuration. Content filtering (`filteredMessages` /
+  `headerFilteredMessages`) is not graded: it is the subscriber's
+  own narrowing choice, not loss.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

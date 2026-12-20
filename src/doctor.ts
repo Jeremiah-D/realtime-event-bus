@@ -356,6 +356,23 @@ export interface DoctorInput {
     byTopic: Array<{ topic: string; gaps: number }>;
   };
   /**
+   * Subscriber oversize drops (EB-672): the global
+   * `getStats().subscriberOversizeDropped` total plus the per-topic
+   * rows (`TopicStats.subscriberOversizeDropped`) that are above
+   * zero — deliveries skipped whole because they exceeded a
+   * subscriber's payload-size cap
+   * (`SubscribeOptions.subscriberMaxPayloadBytes`, EB-208). The
+   * subscriber's per-topic baseline advances over the skip, so it
+   * is invisible to sequence-gap detection (EB-668) and needs its
+   * own grading. Live stats always carry the total (zero when no
+   * delivery has been oversize-skipped), so absent means only an
+   * old snapshot. Counts and topic names only: never payloads.
+   */
+  subscriberOversizeDropped?: {
+    total: number;
+    byTopic: Array<{ topic: string; dropped: number }>;
+  };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -1753,6 +1770,65 @@ function checkSequenceGaps(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkSubscriberOversizeDropped(input: DoctorInput): HealthCheck {
+  // EB-672: a delivery that exceeds a subscriber's payload-size cap
+  // (SubscribeOptions.subscriberMaxPayloadBytes, EB-208) is skipped
+  // whole and the subscriber's per-topic baseline advances over it,
+  // so it is invisible to sequence-gap detection — the EB-668
+  // sequence-gaps check can never see this loss. The cumulative
+  // counter (getStats().subscriberOversizeDropped /
+  // TopicStats.subscriberOversizeDropped) never reached the doctor,
+  // so a subscriber whose cap is configured too small, silently
+  // losing whole messages, kept exportBusHealth() reporting
+  // healthy. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668: any total above zero
+  // warns and does not auto-clear, with no threshold, and it never
+  // fails: the bus itself is serving, only the capped subscribers
+  // missed messages. Detail lists the worst topics first, truncated
+  // like checkSequenceGaps. Counts and topic names only — never
+  // payloads. Read-only: cap evaluation, baseline advancement, and
+  // counting semantics are unchanged. Content filtering
+  // (filteredMessages / headerFilteredMessages) is deliberately not
+  // graded here: it is the subscriber's own narrowing choice, not
+  // loss.
+  const subscriberOversizeDropped = input.subscriberOversizeDropped;
+  if (subscriberOversizeDropped === undefined) {
+    return {
+      name: 'subscriber-oversize-dropped',
+      status: 'pass',
+      detail:
+        'no subscriber oversize drops: no counters in this snapshot (it predates EB-672; live stats always carry them, zero when no delivery has exceeded a subscriber payload-size cap)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = subscriberOversizeDropped;
+  if (total === 0) {
+    return {
+      name: 'subscriber-oversize-dropped',
+      status: 'pass',
+      detail:
+        'no subscriber oversize drops: 0 delivery(ies) skipped for exceeding a subscriber payload-size cap since start',
+      suggestion: 'none',
+    };
+  }
+  const byTopic = subscriberOversizeDropped.byTopic
+    .filter((row) => row.dropped > 0)
+    .sort((a, b) => b.dropped - a.dropped || a.topic.localeCompare(b.topic));
+  const shown = byTopic.slice(0, 5);
+  const parts = shown.map((row) => `topic "${row.topic}": ${row.dropped} dropped`);
+  const topicDetail =
+    parts.length === 0
+      ? ''
+      : `${byTopic.length > shown.length ? ` (showing ${shown.length} of ${byTopic.length} topic(s))` : ''}: ${parts.join('; ')}`;
+  return {
+    name: 'subscriber-oversize-dropped',
+    status: 'warn',
+    detail: `subscriber oversize drops since start: ${total} delivery(ies) skipped whole for exceeding a subscriber payload-size cap (subscriberMaxPayloadBytes) — the baseline advances over each skip, so these losses produce no sequence gap and stay invisible to sequence-gap detection${topicDetail}`,
+    suggestion:
+      'inspect the listed topics for subscribers whose subscriberMaxPayloadBytes cap is configured too small for the payloads being published and raise the cap if the skips are unintended; the counter is cumulative and does not auto-clear — and compare getStats().subscriberOversizeDropped',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -1924,6 +2000,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkProjectErrors(input),
     checkLineageCycleRejections(input),
     checkSequenceGaps(input),
+    checkSubscriberOversizeDropped(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

@@ -82843,6 +82843,14 @@ export class EventBus {
           .filter((row) => row.sequenceGaps > 0)
           .map((row) => ({ topic: row.topic, gaps: row.sequenceGaps })),
       },
+      // EB-672: total plus per-topic rows above zero — counts and
+      // topic names only, never payloads.
+      subscriberOversizeDropped: {
+        total: stats.subscriberOversizeDropped,
+        byTopic: stats.topics
+          .filter((row) => row.subscriberOversizeDropped > 0)
+          .map((row) => ({ topic: row.topic, dropped: row.subscriberOversizeDropped })),
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,
