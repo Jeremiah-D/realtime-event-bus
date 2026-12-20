@@ -82854,6 +82854,9 @@ export class EventBus {
           .filter((row) => row.subscriberOversizeDropped > 0)
           .map((row) => ({ topic: row.topic, dropped: row.subscriberOversizeDropped })),
       },
+      // EB-675: cumulative total only — no per-topic rows exist for
+      // this counter, and payloads never enter the snapshot.
+      autoReplayExhausted: { total: stats.autoReplayExhausted },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

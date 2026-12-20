@@ -373,6 +373,21 @@ export interface DoctorInput {
     byTopic: Array<{ topic: string; dropped: number }>;
   };
   /**
+   * Dead-letter auto-replay budget exhaustion (EB-675): the global
+   * `getStats().autoReplayExhausted` total — messages whose
+   * dead-letter auto-replay budget
+   * (`DeadLetterOptions.autoReplay.maxAutoReplayAttempts`, EB-134)
+   * ran out and were marked poisoned, the terminal loss point of
+   * the reliable-delivery path. No per-topic or per-subscriber rows
+   * exist for this counter, so none are invented here. Live stats
+   * always carry the total (zero when no message has exhausted its
+   * budget), so absent means only an old snapshot. Count only:
+   * never payloads. `poisoned` currently equals this total (the
+   * only poisoning path is budget exhaustion), so it is not graded
+   * separately.
+   */
+  autoReplayExhausted?: { total: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -1829,6 +1844,57 @@ function checkSubscriberOversizeDropped(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkAutoReplayExhausted(input: DoctorInput): HealthCheck {
+  // EB-675: a dead letter whose auto-replay budget
+  // (DeadLetterOptions.autoReplay.maxAutoReplayAttempts, EB-134)
+  // runs out is marked poisoned — the terminal loss point of the
+  // reliable-delivery path: no further automatic attempt will ever
+  // deliver it. The cumulative counter
+  // (getStats().autoReplayExhausted, incremented in lockstep with
+  // poisoned at the poisoning point) never reached the doctor:
+  // checkDeadLetterBacklog grades only the live DLQ stock, so once
+  // the poisoned entry is replayed by hand, purged, or its
+  // subscriber unsubscribes, exportBusHealth() reports healthy
+  // again and the terminal loss leaves no trace in the report.
+  // Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672: any total above
+  // zero warns and does not auto-clear, with no threshold, and it
+  // never fails: the bus itself is serving, only the poisoned
+  // messages are lost to automatic delivery. No per-topic or
+  // per-subscriber rows exist for this counter, so the detail
+  // carries the count only — never payloads. poisoned is not
+  // graded separately: it currently equals this total exactly.
+  // Read-only: replay scheduling, budget, and poisoning semantics
+  // are unchanged.
+  const autoReplayExhausted = input.autoReplayExhausted;
+  if (autoReplayExhausted === undefined) {
+    return {
+      name: 'auto-replay-exhausted',
+      status: 'pass',
+      detail:
+        'no auto-replay budget exhaustion: no counters in this snapshot (it predates EB-675; live stats always carry them, zero when no dead letter has exhausted its auto-replay budget)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = autoReplayExhausted;
+  if (total === 0) {
+    return {
+      name: 'auto-replay-exhausted',
+      status: 'pass',
+      detail:
+        'no auto-replay budget exhaustion: 0 dead letter(s) exhausted their auto-replay budget and were marked poisoned since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'auto-replay-exhausted',
+    status: 'warn',
+    detail: `auto-replay budget exhaustion since start: ${total} dead letter(s) exhausted their auto-replay budget (maxAutoReplayAttempts) and were marked poisoned — no further automatic attempt will deliver them, and clearing the dead-letter queue does not clear this counter`,
+    suggestion:
+      'inspect the poisoned entries with getDeadLetterMessages(subId) and replay or discard them deliberately, and review the autoReplay budget (maxAutoReplayAttempts and backoff) if exhaustion is unintended; the counter is cumulative and does not auto-clear — and compare getStats().autoReplayExhausted',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2001,6 +2067,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkLineageCycleRejections(input),
     checkSequenceGaps(input),
     checkSubscriberOversizeDropped(input),
+    checkAutoReplayExhausted(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

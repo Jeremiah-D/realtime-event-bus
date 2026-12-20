@@ -8243,6 +8243,19 @@ Checks, in order:
   configuration. Content filtering (`filteredMessages` /
   `headerFilteredMessages`) is not graded: it is the subscriber's
   own narrowing choice, not loss.
+- `auto-replay-exhausted` — dead letters that exhausted their
+  auto-replay budget (`DeadLetterOptions.autoReplay`, EB-134) and
+  were marked poisoned warn on any count since start: that is the
+  terminal loss point of the reliable-delivery path — no further
+  automatic attempt will deliver them — and `dead-letter-backlog`
+  grades only the live DLQ stock, so once the poisoned entry is
+  replayed by hand, purged, or its subscriber unsubscribes, the
+  loss would otherwise leave no trace while the bus reports
+  healthy. Cumulative, with no threshold and never a failure; the
+  detail carries the count only — never payloads (`poisoned`
+  currently equals this total, so it is not graded separately).
+  The suggestion points at `getDeadLetterMessages(subId)` and the
+  `maxAutoReplayAttempts` budget configuration.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck
