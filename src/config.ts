@@ -25,7 +25,8 @@
  *   (`watermarkIdleMs`, EB-667), sensitive-field redaction rule
  *   (`redactionFields`, EB-670), in-memory lookback retention rule
  *   (`lookback`, EB-671), per-key TTL rule for keyed-compacted
- *   durable logs (`keyTtlMs`, EB-673). The bus-level
+ *   durable logs (`keyTtlMs`, EB-673), payload-size histogram rule
+ *   (`payloadHistogram`, EB-674). The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
  * Deliberately NOT covered: schema validators and route predicates are
@@ -111,6 +112,18 @@ export interface TopicLookbackConfig {
   lookbackCount?: number;
   /** Maximum retained-message age in milliseconds (positive finite). */
   lookbackMs?: number;
+}
+
+/**
+ * Payload-size histogram rule, as stored by
+ * `setTopicPayloadHistogram` (EB-143): the bucket boundaries admitted
+ * publishes' payload sizes are sampled into. Pure data — the
+ * boundaries only, never the accumulated counts (runtime state) — so
+ * it round-trips in a snapshot (EB-674).
+ */
+export interface TopicPayloadHistogramConfig {
+  /** Strictly increasing positive finite bucket boundaries (bytes). */
+  buckets: number[];
 }
 
 /**
@@ -207,6 +220,19 @@ export interface TopicRuleConfig {
    * than silently dropping the rule.
    */
   keyTtlMs?: number;
+  /**
+   * Payload-size histogram rule (EB-674), as stored by
+   * `setTopicPayloadHistogram`: admitted publishes' payload sizes
+   * (JSON UTF-8 bytes) are sampled into cumulative buckets at these
+   * boundaries, feeding the per-topic and bus-wide histograms. Pure
+   * data (a non-empty, strictly increasing list of positive finite
+   * boundaries), so it round-trips exactly; the accumulated counts
+   * are runtime state, not configuration, and never travel. Absent
+   * means no histogram sampling. Re-applying the same boundaries is
+   * a diff no-op, so live counts are never reset by a restore that
+   * changes nothing.
+   */
+  payloadHistogram?: TopicPayloadHistogramConfig;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -528,6 +554,35 @@ function assertTopicRule(rule: unknown, where: string): void {
       );
     }
   }
+  if (r.payloadHistogram !== undefined) {
+    // Mirrors `setTopicPayloadHistogram`: a non-empty array of
+    // strictly increasing positive finite bucket boundaries.
+    if (!isRecord(r.payloadHistogram)) {
+      throw new TypeError(
+        `invalid bus config snapshot: ${where}.payloadHistogram must be an object`,
+      );
+    }
+    const buckets = (r.payloadHistogram as Record<string, unknown>).buckets;
+    if (!Array.isArray(buckets) || buckets.length === 0) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.payloadHistogram.buckets must be a non-empty array of bucket boundaries`,
+      );
+    }
+    for (const b of buckets) {
+      if (typeof b !== 'number' || !Number.isFinite(b) || b <= 0) {
+        throw new RangeError(
+          `invalid bus config snapshot: ${where}.payloadHistogram.buckets must contain only positive finite numbers`,
+        );
+      }
+    }
+    for (let i = 1; i < buckets.length; i += 1) {
+      if ((buckets[i] as number) <= (buckets[i - 1] as number)) {
+        throw new RangeError(
+          `invalid bus config snapshot: ${where}.payloadHistogram.buckets must be strictly increasing`,
+        );
+      }
+    }
+  }
   if (r.retainedTtlMs !== undefined) {
     assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
     if ((r.retainedTtlMs as number) < 0) {
@@ -598,6 +653,7 @@ export function diffConfigSnapshots(
     'redactionFields',
     'lookback',
     'keyTtlMs',
+    'payloadHistogram',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;

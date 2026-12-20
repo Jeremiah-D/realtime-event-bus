@@ -220,6 +220,7 @@ import {
   type TopicAdmissionDlqConfig,
   type TopicCompressionConfig,
   type TopicLookbackConfig,
+  type TopicPayloadHistogramConfig,
   type TopicRateLimitConfig,
   type TopicRuleConfig,
   type TopicSigningKeyConfig,
@@ -642,6 +643,7 @@ export type {
   TopicAliasConfig,
   TopicCompressionConfig,
   TopicLookbackConfig,
+  TopicPayloadHistogramConfig,
   TopicRateLimitConfig,
   TopicRouteConfig,
   TopicRuleConfig,
@@ -87903,6 +87905,7 @@ export class EventBus {
       this.redactionRules,
       this.lookbackRules,
       this.keyTtlRules,
+      this.payloadHistogramRules,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -88012,6 +88015,15 @@ export class EventBus {
       // Evicted keys/tombstones are log state and never exported.
       const keyTtlMs = this.keyTtlRules.get(pattern);
       if (keyTtlMs !== undefined) rule.keyTtlMs = keyTtlMs;
+      // Direct map read, not the match-resolved histogram lookup:
+      // the snapshot carries the rule as registered for this pattern.
+      // Defensive copy — the accumulator aliases the rule's boundary
+      // array, so mutating the exported buckets must not rewrite
+      // the live rule. Accumulated counts never travel.
+      const payloadHistogramBuckets = this.payloadHistogramRules.get(pattern);
+      if (payloadHistogramBuckets !== undefined) {
+        rule.payloadHistogram = { buckets: [...payloadHistogramBuckets] };
+      }
       topicRules[pattern] = rule;
     }
     const namespaces: Record<string, NamespaceConfig> = {};
@@ -88289,6 +88301,18 @@ export class EventBus {
         if (after === undefined) this.clearTopicKeyTtl(pattern);
         else this.setTopicKeyTtl(pattern, after as number);
         return;
+      case 'payloadHistogram': {
+        const a = after as TopicPayloadHistogramConfig | undefined;
+        if (a === undefined) {
+          this.clearTopicPayloadHistogram(pattern);
+          return;
+        }
+        // The setter defensive-copies the boundaries; a same-value
+        // apply never reaches here (diff-driven), so live counts
+        // are not reset by a no-change restore.
+        this.setTopicPayloadHistogram(pattern, { buckets: a.buckets });
+        return;
+      }
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;
         if (a === undefined) {

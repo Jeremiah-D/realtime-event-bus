@@ -7063,7 +7063,12 @@ only, never the buffered messages — and the per-key TTL rule
 keyed-compacted durable logs, EB-673, the bound only, never the
 evicted keys or their tombstones; applying it to a bus without a
 durable log with keyed compaction fails closed and rolls back
-rather than silently dropping the rule)
+rather than silently dropping the rule — and the payload-size
+histogram rule `payloadHistogram` — the
+`setTopicPayloadHistogram` `{ buckets }` boundaries admitted
+publishes are sampled into, EB-674, boundaries only, never the
+accumulated counts; re-applying the same boundaries is a no-op
+and does not reset live counts)
 export as one JSON-safe snapshot (`v: 1`).
 
 ```ts
