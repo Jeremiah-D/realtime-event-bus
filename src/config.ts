@@ -22,7 +22,8 @@
  *   (`maxMessageBytes` / `maxPayloadBytes`, EB-660), retained-snapshot
  *   freshness bound (`retainedTtlMs`, EB-661), per-key publish rate
  *   limit (`keyRateLimit`, EB-666), watermark idle-advancement rule
- *   (`watermarkIdleMs`, EB-667). The bus-level
+ *   (`watermarkIdleMs`, EB-667), sensitive-field redaction rule
+ *   (`redactionFields`, EB-670). The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
  * Deliberately NOT covered: schema validators and route predicates are
@@ -158,6 +159,16 @@ export interface TopicRuleConfig {
    * same pattern.
    */
   watermarkIdleMs?: number;
+  /**
+   * Sensitive-field redaction rule (EB-670), as stored by
+   * `setTopicRedaction`: the dot-separated payload field paths whose
+   * values are replaced with `"***"` at admission. Pure data (the
+   * path list only — never any masked value), so it round-trips
+   * exactly. Absent means no redaction rule; an empty list is a real
+   * registered rule that masks nothing and must round-trip, so
+   * export/apply distinguish it from absence.
+   */
+  redactionFields?: string[];
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -426,6 +437,19 @@ function assertTopicRule(rule: unknown, where: string): void {
       );
     }
   }
+  if (r.redactionFields !== undefined) {
+    // Shape only: each path must be a non-empty string. Segment-level
+    // validation (empty segments, prototype-polluting names) is the
+    // setter's `parseRedactionFieldPath`, reused at apply time.
+    if (
+      !Array.isArray(r.redactionFields) ||
+      !r.redactionFields.every((f) => typeof f === 'string' && f.length > 0)
+    ) {
+      throw new TypeError(
+        `invalid bus config snapshot: ${where}.redactionFields must be an array of non-empty strings`,
+      );
+    }
+  }
   if (r.retainedTtlMs !== undefined) {
     assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
     if ((r.retainedTtlMs as number) < 0) {
@@ -493,6 +517,7 @@ export function diffConfigSnapshots(
     'retainedTtlMs',
     'keyRateLimit',
     'watermarkIdleMs',
+    'redactionFields',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;

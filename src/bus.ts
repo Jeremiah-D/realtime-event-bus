@@ -87889,6 +87889,7 @@ export class EventBus {
       this.retainedTtlRules,
       this.keyRateLimitRules,
       this.watermarkIdleRules,
+      this.redactionRules,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -87971,6 +87972,15 @@ export class EventBus {
       // snapshot carries the rule as registered for this pattern.
       const watermarkIdleMs = this.watermarkIdleRules.get(pattern);
       if (watermarkIdleMs !== undefined) rule.watermarkIdleMs = watermarkIdleMs;
+      // Direct map read, not the match-resolved redaction lookup: the
+      // snapshot carries the rule as registered for this pattern, with
+      // the parsed paths joined back to dotted form. An empty field
+      // list is a real rule (registered, masks nothing) and must be
+      // written out, hence the `!== undefined` test.
+      const redactionPaths = this.redactionRules.get(pattern);
+      if (redactionPaths !== undefined) {
+        rule.redactionFields = redactionPaths.map((p) => p.join('.'));
+      }
       topicRules[pattern] = rule;
     }
     const namespaces: Record<string, NamespaceConfig> = {};
@@ -88223,6 +88233,10 @@ export class EventBus {
       case 'watermarkIdleMs':
         if (after === undefined) this.clearTopicWatermarkIdle(pattern);
         else this.setTopicWatermarkIdle(pattern, after as number);
+        return;
+      case 'redactionFields':
+        if (after === undefined) this.clearTopicRedaction(pattern);
+        else this.setTopicRedaction(pattern, after as string[]);
         return;
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;

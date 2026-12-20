@@ -7050,7 +7050,11 @@ exported with the burst default already filled in, coexisting with
 the per-topic `rateLimit` on the same pattern — and the watermark
 idle-advancement rule `watermarkIdleMs` — the
 `setTopicWatermarkIdle` quiet-source timeout, EB-667, coexisting
-with `allowedLatenessMs` on the same pattern)
+with `allowedLatenessMs` on the same pattern — and the
+sensitive-field redaction rule `redactionFields` — the
+`setTopicRedaction` field-path list, EB-670, exported as dotted
+paths only, never the masked values, with an empty list
+round-tripping as a registered rule that masks nothing)
 export as one JSON-safe snapshot (`v: 1`).
 
 ```ts
