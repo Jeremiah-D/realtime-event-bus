@@ -24,7 +24,8 @@
  *   limit (`keyRateLimit`, EB-666), watermark idle-advancement rule
  *   (`watermarkIdleMs`, EB-667), sensitive-field redaction rule
  *   (`redactionFields`, EB-670), in-memory lookback retention rule
- *   (`lookback`, EB-671). The bus-level
+ *   (`lookback`, EB-671), per-key TTL rule for keyed-compacted
+ *   durable logs (`keyTtlMs`, EB-673). The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
  * Deliberately NOT covered: schema validators and route predicates are
@@ -193,6 +194,19 @@ export interface TopicRuleConfig {
    * actually set are written out.
    */
   lookback?: TopicLookbackConfig;
+  /**
+   * Per-key TTL rule (EB-673), as stored by `setTopicKeyTtl`: in a
+   * keyed-compacted durable log, a key whose latest record is older
+   * than this many milliseconds is evicted at compact time and
+   * skipped by replay. Pure data (a positive finite number), so it
+   * round-trips exactly; the already-evicted keys and their
+   * tombstones are log state, not configuration, and never travel.
+   * Absent means no per-key TTL. Applying a rule requires the target
+   * bus to have a durable log with keyed compaction — without one
+   * the setter throws and the apply rolls back (fail-closed) rather
+   * than silently dropping the rule.
+   */
+  keyTtlMs?: number;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -503,6 +517,17 @@ function assertTopicRule(rule: unknown, where: string): void {
       }
     }
   }
+  if (r.keyTtlMs !== undefined) {
+    // Mirrors `setTopicKeyTtl`: a positive finite number. The
+    // durable-log/keyed-compaction preconditions are the setter's,
+    // enforced at apply time (fail-closed rollback).
+    assertFiniteNumber(r.keyTtlMs, `${where}.keyTtlMs`);
+    if ((r.keyTtlMs as number) <= 0) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.keyTtlMs must be a positive finite number`,
+      );
+    }
+  }
   if (r.retainedTtlMs !== undefined) {
     assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
     if ((r.retainedTtlMs as number) < 0) {
@@ -572,6 +597,7 @@ export function diffConfigSnapshots(
     'watermarkIdleMs',
     'redactionFields',
     'lookback',
+    'keyTtlMs',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;

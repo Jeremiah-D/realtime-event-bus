@@ -7058,7 +7058,12 @@ round-tripping as a registered rule that masks nothing — and the
 in-memory lookback retention rule `lookback` — the
 `setTopicLookback` `{ lookbackCount?, lookbackMs? }` ring-buffer
 bounds a late-joining subscriber replays from, EB-671, bounds
-only, never the buffered messages)
+only, never the buffered messages — and the per-key TTL rule
+`keyTtlMs` — the `setTopicKeyTtl` cold-key eviction bound for
+keyed-compacted durable logs, EB-673, the bound only, never the
+evicted keys or their tombstones; applying it to a bus without a
+durable log with keyed compaction fails closed and rolls back
+rather than silently dropping the rule)
 export as one JSON-safe snapshot (`v: 1`).
 
 ```ts

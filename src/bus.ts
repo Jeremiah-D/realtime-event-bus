@@ -21921,13 +21921,14 @@ export class EventBus {
 
   /**
    * Pushes the resolved per-key TTL for one topic into its log, but
-   * only when it differs — the common no-rule case costs one map-size
-   * check. Runs from `durableLogForTopic` (every log access) and from
-   * the rule setters (every known topic), so a topic's log TTL can
-   * never go stale.
+   * only when it differs. Runs from `durableLogForTopic` (every log
+   * access) and from the rule setters (every known topic), so a
+   * topic's log TTL can never go stale — including when the last
+   * rule is cleared, where the resolved TTL becomes undefined and
+   * must overwrite the log's previous bound (EB-673; an earlier
+   * size-0 early return left that bound in force).
    */
   private syncKeyTtl(topic: string, log: DurableTopicLog): void {
-    if (this.keyTtlRules.size === 0) return;
     const ttl = this.keyTtlForTopic(topic);
     if (log.keyTtl(topic) !== ttl) log.setKeyTtl(topic, ttl);
   }
@@ -87901,6 +87902,7 @@ export class EventBus {
       this.watermarkIdleRules,
       this.redactionRules,
       this.lookbackRules,
+      this.keyTtlRules,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -88005,6 +88007,11 @@ export class EventBus {
           ...(lookback.lookbackMs === undefined ? {} : { lookbackMs: lookback.lookbackMs }),
         };
       }
+      // Direct map read, not the match-resolved per-key TTL lookup:
+      // the snapshot carries the rule as registered for this pattern.
+      // Evicted keys/tombstones are log state and never exported.
+      const keyTtlMs = this.keyTtlRules.get(pattern);
+      if (keyTtlMs !== undefined) rule.keyTtlMs = keyTtlMs;
       topicRules[pattern] = rule;
     }
     const namespaces: Record<string, NamespaceConfig> = {};
@@ -88274,6 +88281,14 @@ export class EventBus {
         });
         return;
       }
+      case 'keyTtlMs':
+        // `setTopicKeyTtl` throws without a durable log / keyed
+        // compaction, so restoring onto a bus that cannot honour the
+        // rule fails the apply and rolls back — never a silent skip.
+        // Clearing needs no such precondition.
+        if (after === undefined) this.clearTopicKeyTtl(pattern);
+        else this.setTopicKeyTtl(pattern, after as number);
+        return;
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;
         if (a === undefined) {
