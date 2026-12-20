@@ -7054,7 +7054,11 @@ with `allowedLatenessMs` on the same pattern — and the
 sensitive-field redaction rule `redactionFields` — the
 `setTopicRedaction` field-path list, EB-670, exported as dotted
 paths only, never the masked values, with an empty list
-round-tripping as a registered rule that masks nothing)
+round-tripping as a registered rule that masks nothing — and the
+in-memory lookback retention rule `lookback` — the
+`setTopicLookback` `{ lookbackCount?, lookbackMs? }` ring-buffer
+bounds a late-joining subscriber replays from, EB-671, bounds
+only, never the buffered messages)
 export as one JSON-safe snapshot (`v: 1`).
 
 ```ts

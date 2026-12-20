@@ -23,7 +23,8 @@
  *   freshness bound (`retainedTtlMs`, EB-661), per-key publish rate
  *   limit (`keyRateLimit`, EB-666), watermark idle-advancement rule
  *   (`watermarkIdleMs`, EB-667), sensitive-field redaction rule
- *   (`redactionFields`, EB-670). The bus-level
+ *   (`redactionFields`, EB-670), in-memory lookback retention rule
+ *   (`lookback`, EB-671). The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
  * Deliberately NOT covered: schema validators and route predicates are
@@ -98,6 +99,20 @@ export interface TopicAdmissionDlqConfig {
 }
 
 /**
+ * In-memory lookback retention rule, as stored by `setTopicLookback`
+ * (EB-176): the ring-buffer bounds a late-joining subscriber replays
+ * from. Pure data — the bounds only, never the buffered messages
+ * themselves (runtime state) — so it round-trips in a snapshot
+ * (EB-671). At least one bound is present.
+ */
+export interface TopicLookbackConfig {
+  /** Maximum messages retained per concrete topic (positive integer). */
+  lookbackCount?: number;
+  /** Maximum retained-message age in milliseconds (positive finite). */
+  lookbackMs?: number;
+}
+
+/**
  * The declarative rule set for one topic pattern. Every field is
  * optional — absent means "no rule of this kind".
  */
@@ -169,6 +184,15 @@ export interface TopicRuleConfig {
    * export/apply distinguish it from absence.
    */
   redactionFields?: string[];
+  /**
+   * In-memory lookback retention rule (EB-671), as stored by
+   * `setTopicLookback`: the count/age bounds of the per-topic ring
+   * buffer a late-joining subscriber replays from. Only the bounds
+   * travel — the buffered messages are runtime state, not
+   * configuration. Absent means no lookback rule; only the bounds
+   * actually set are written out.
+   */
+  lookback?: TopicLookbackConfig;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -450,6 +474,35 @@ function assertTopicRule(rule: unknown, where: string): void {
       );
     }
   }
+  if (r.lookback !== undefined) {
+    // Mirrors `validateLookbackOptions` in bus.ts: at least one
+    // bound, count a positive integer, ms a positive finite number.
+    if (!isRecord(r.lookback)) {
+      throw new TypeError(`invalid bus config snapshot: ${where}.lookback must be an object`);
+    }
+    const lb = r.lookback as Record<string, unknown>;
+    if (lb.lookbackCount === undefined && lb.lookbackMs === undefined) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.lookback requires at least one of lookbackCount/lookbackMs`,
+      );
+    }
+    if (
+      lb.lookbackCount !== undefined &&
+      (!Number.isInteger(lb.lookbackCount) || (lb.lookbackCount as number) <= 0)
+    ) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.lookback.lookbackCount must be a positive integer`,
+      );
+    }
+    if (lb.lookbackMs !== undefined) {
+      assertFiniteNumber(lb.lookbackMs, `${where}.lookback.lookbackMs`);
+      if ((lb.lookbackMs as number) <= 0) {
+        throw new RangeError(
+          `invalid bus config snapshot: ${where}.lookback.lookbackMs must be a positive finite number`,
+        );
+      }
+    }
+  }
   if (r.retainedTtlMs !== undefined) {
     assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
     if ((r.retainedTtlMs as number) < 0) {
@@ -518,6 +571,7 @@ export function diffConfigSnapshots(
     'keyRateLimit',
     'watermarkIdleMs',
     'redactionFields',
+    'lookback',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;

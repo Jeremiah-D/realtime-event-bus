@@ -219,6 +219,7 @@ import {
   type NamespaceConfig,
   type TopicAdmissionDlqConfig,
   type TopicCompressionConfig,
+  type TopicLookbackConfig,
   type TopicRateLimitConfig,
   type TopicRuleConfig,
   type TopicSigningKeyConfig,
@@ -640,6 +641,7 @@ export type {
   TopicAdmissionDlqConfig,
   TopicAliasConfig,
   TopicCompressionConfig,
+  TopicLookbackConfig,
   TopicRateLimitConfig,
   TopicRouteConfig,
   TopicRuleConfig,
@@ -87890,6 +87892,7 @@ export class EventBus {
       this.keyRateLimitRules,
       this.watermarkIdleRules,
       this.redactionRules,
+      this.lookbackRules,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -87980,6 +87983,19 @@ export class EventBus {
       const redactionPaths = this.redactionRules.get(pattern);
       if (redactionPaths !== undefined) {
         rule.redactionFields = redactionPaths.map((p) => p.join('.'));
+      }
+      // Direct map read, not the match-resolved lookback lookup: the
+      // snapshot carries the rule as registered for this pattern,
+      // with only the bounds actually set. The buffered messages
+      // themselves are runtime state and never exported.
+      const lookback = this.lookbackRules.get(pattern);
+      if (lookback !== undefined) {
+        rule.lookback = {
+          ...(lookback.lookbackCount === undefined
+            ? {}
+            : { lookbackCount: lookback.lookbackCount }),
+          ...(lookback.lookbackMs === undefined ? {} : { lookbackMs: lookback.lookbackMs }),
+        };
       }
       topicRules[pattern] = rule;
     }
@@ -88238,6 +88254,18 @@ export class EventBus {
         if (after === undefined) this.clearTopicRedaction(pattern);
         else this.setTopicRedaction(pattern, after as string[]);
         return;
+      case 'lookback': {
+        const a = after as TopicLookbackConfig | undefined;
+        if (a === undefined) {
+          this.clearTopicLookback(pattern);
+          return;
+        }
+        this.setTopicLookback(pattern, {
+          ...(a.lookbackCount === undefined ? {} : { lookbackCount: a.lookbackCount }),
+          ...(a.lookbackMs === undefined ? {} : { lookbackMs: a.lookbackMs }),
+        });
+        return;
+      }
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;
         if (a === undefined) {
