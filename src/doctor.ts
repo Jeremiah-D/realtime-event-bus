@@ -430,6 +430,21 @@ export interface DoctorInput {
    */
   causalBufferDropped?: { total: number; depth?: number };
   /**
+   * Barrier hold overflows (EB-681), copied from
+   * `getStats().barrier.overflowedHolds`: holds abandoned by
+   * fail-open overflow — the hold buffer hit `maxHeldMessages`, so
+   * everything held behind the armed barrier was released at once
+   * and the barrier disarmed, abandoning the cross-topic
+   * consistency cut. Grading looks at the cumulative total only.
+   * No per-subscriber rows exist for this counter, so none are
+   * invented here. Live stats always carry the total (zero when
+   * no subscriber opted into barrier delivery or nothing has
+   * overflowed), so absent means only an old snapshot. Count only:
+   * never payloads. `droppedBarriers` and `heldMessages` are not
+   * graded here (separate cases).
+   */
+  barrierOverflowed?: { total: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2088,6 +2103,55 @@ function checkCausalBufferDropped(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkBarrierOverflowed(input: DoctorInput): HealthCheck {
+  // EB-681: a barrier (cut-marker) subscriber holds post-cut
+  // messages behind an armed barrier, bounded by maxHeldMessages
+  // (default 1000). When a new arrival would exceed the bound the
+  // gate fails open: everything held is released at once, the
+  // barrier is disarmed, and the cut is abandoned — losing the cut
+  // is safer than losing the data, but the cross-topic consistency
+  // cut the subscriber asked for no longer holds. The cumulative
+  // counter (getStats().barrier.overflowedHolds) never reached the
+  // doctor: no other check grades the barrier gate, so once the
+  // released messages drain exportBusHealth() reports healthy with
+  // no trace that a cut was abandoned. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680:
+  // any total above zero warns and does not auto-clear, with no
+  // threshold, and it never fails: the bus itself is serving and
+  // no message was lost, only the cut. No per-subscriber rows
+  // exist for this counter, so the detail carries the count only —
+  // never payloads. Read-only: barrier semantics and the hold
+  // bound are unchanged; droppedBarriers and heldMessages are not
+  // graded here (separate cases).
+  const barrierOverflowed = input.barrierOverflowed;
+  if (barrierOverflowed === undefined) {
+    return {
+      name: 'barrier-overflowed',
+      status: 'pass',
+      detail:
+        'no barrier hold overflows: no counters in this snapshot (it predates EB-681; live stats always carry them, zero when no barrier hold has overflowed its maxHeldMessages bound)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = barrierOverflowed;
+  if (total === 0) {
+    return {
+      name: 'barrier-overflowed',
+      status: 'pass',
+      detail:
+        'no barrier hold overflows: 0 barrier hold(s) abandoned by fail-open overflow (maxHeldMessages) since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'barrier-overflowed',
+    status: 'warn',
+    detail: `barrier hold overflows since start: ${total} barrier hold(s) abandoned by fail-open overflow (maxHeldMessages) — everything held was released at once and the barrier disarmed, so the cross-topic consistency cut was given up and draining the hold does not clear this counter`,
+    suggestion:
+      'inspect why post-cut messages pile up behind armed barriers (a slow cut drain or a burst after the cut), and raise barrier.maxHeldMessages if the abandoned cuts are unintended; the counter is cumulative and does not auto-clear — and compare getStats().barrier.overflowedHolds',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2264,6 +2328,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkDlqExpired(input),
     checkPressureShed(input),
     checkCausalBufferDropped(input),
+    checkBarrierOverflowed(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

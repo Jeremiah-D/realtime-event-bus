@@ -8305,6 +8305,19 @@ Checks, in order:
   carries counts only — never payloads (`regressedMessages` is
   not graded here). The suggestion points at the sources whose
   dependencies never arrive and the `maxBufferPerSource` bound.
+- `barrier-overflowed` — barrier holds abandoned by fail-open
+  overflow: post-cut messages held behind an armed barrier hit
+  `maxHeldMessages`, so everything held was released at once, the
+  barrier disarmed, and the cross-topic consistency cut given up
+  (no message is lost — only the cut). Any count since start
+  warns, since no other check grades the barrier gate and once
+  the released messages drain the loss would otherwise leave no
+  trace while the bus reports healthy. Cumulative, with no
+  threshold and never a failure; the detail carries the count
+  only — never payloads (`droppedBarriers` and `heldMessages`
+  are not graded here). The suggestion points at why post-cut
+  messages pile up behind armed barriers and the
+  `maxHeldMessages` bound.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

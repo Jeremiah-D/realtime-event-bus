@@ -82868,6 +82868,10 @@ export class EventBus {
         total: stats.causalBuffer.droppedMessages,
         depth: stats.causalBuffer.depth,
       },
+      // EB-681: cumulative overflow total only — no per-subscriber
+      // rows exist for this counter, and payloads never enter the
+      // snapshot.
+      barrierOverflowed: { total: stats.barrier.overflowedHolds },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,
