@@ -82872,6 +82872,9 @@ export class EventBus {
       // rows exist for this counter, and payloads never enter the
       // snapshot.
       barrierOverflowed: { total: stats.barrier.overflowedHolds },
+      // EB-682: cumulative dedup-drop total only — messageIds and
+      // payloads never enter the snapshot.
+      dedupDropped: { total: stats.dedupDropped },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

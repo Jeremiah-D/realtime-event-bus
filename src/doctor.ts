@@ -445,6 +445,19 @@ export interface DoctorInput {
    */
   barrierOverflowed?: { total: number };
   /**
+   * Subscription dedup drops (EB-682), copied from
+   * `getStats().dedupDropped`: duplicate deliveries suppressed by
+   * a `deduplicateMessages` subscriber's dedup window — the same
+   * `messageId` arrived again and was dropped instead of being
+   * delivered twice. Grading looks at the cumulative total only.
+   * Live stats always carry the total (zero when no subscriber
+   * opted into dedup or no duplicate has arrived), so absent
+   * means only an old snapshot. Count only: never messageIds or
+   * payloads. Per-topic `TopicStats.dedupDropped` rows are not
+   * graded here (separate case).
+   */
+  dedupDropped?: { total: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2152,6 +2165,52 @@ function checkBarrierOverflowed(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkDedupDropped(input: DoctorInput): HealthCheck {
+  // EB-682: a deduplicateMessages subscriber suppresses a repeat
+  // arrival of the same messageId inside its dedup window, and
+  // each suppression increments the cumulative counter
+  // (getStats().dedupDropped). The drop itself is dedup working
+  // as configured — the first copy was delivered, nothing is
+  // lost — but a nonzero total proves duplicates are reaching
+  // the bus (an upstream redelivery or a double publish), and
+  // no other check grades that: once the duplicates stop,
+  // exportBusHealth() reports healthy with no trace they ever
+  // arrived. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681:
+  // any total above zero warns and does not auto-clear, with no
+  // threshold, and it never fails: the bus itself is serving
+  // and the suppressed copies were duplicates, not losses.
+  // Count only — never messageIds or payloads. Read-only: the
+  // dedup window semantics and TopicStats rows are unchanged.
+  const dedupDropped = input.dedupDropped;
+  if (dedupDropped === undefined) {
+    return {
+      name: 'dedup-dropped',
+      status: 'pass',
+      detail:
+        'no dedup drops: no counters in this snapshot (it predates EB-682; live stats always carry them, zero when no duplicate delivery has been suppressed)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = dedupDropped;
+  if (total === 0) {
+    return {
+      name: 'dedup-dropped',
+      status: 'pass',
+      detail:
+        'no dedup drops: 0 duplicate deliveries suppressed by subscription dedup windows since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'dedup-dropped',
+    status: 'warn',
+    detail: `dedup drops since start: ${total} duplicate deliveries suppressed by subscription dedup windows — dedup worked as configured and the first copy was delivered, but duplicates are reaching the bus and the counter does not auto-clear when they stop`,
+    suggestion:
+      'inspect why the same messageId arrives more than once (an upstream redelivery or a double publish) if the duplicates are unintended; the counter is cumulative and does not auto-clear — and compare getStats().dedupDropped',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2329,6 +2388,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkPressureShed(input),
     checkCausalBufferDropped(input),
     checkBarrierOverflowed(input),
+    checkDedupDropped(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

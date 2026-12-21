@@ -41,7 +41,7 @@ test('healthy bus: all checks pass, status healthy', () => {
   const bus = new EventBus();
   const report = bus.exportBusHealth();
   assert.equal(report.status, 'healthy');
-  assert.equal(report.checks.length, 35);
+  assert.equal(report.checks.length, 36);
   const names = report.checks.map((c) => c.name);
   assert.deepEqual(names, [
     'slow-subscribers',
@@ -76,6 +76,7 @@ test('healthy bus: all checks pass, status healthy', () => {
     'pressure-shed',
     'causal-buffer-dropped',
     'barrier-overflowed',
+    'dedup-dropped',
     'outbox-relay-lag',
     'admission-webhook-denials',
     'partition-coverage',

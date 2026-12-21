@@ -8318,6 +8318,20 @@ Checks, in order:
   are not graded here). The suggestion points at why post-cut
   messages pile up behind armed barriers and the
   `maxHeldMessages` bound.
+- `dedup-dropped` — duplicate deliveries suppressed by
+  subscription dedup windows: a `deduplicateMessages`
+  subscriber saw the same `messageId` again and dropped the
+  repeat instead of delivering it twice. The drop is dedup
+  working as configured (the first copy was delivered, nothing
+  is lost), but any count since start warns, since it proves
+  duplicates are reaching the bus — an upstream redelivery or
+  a double publish — and once they stop the loss would
+  otherwise leave no trace while the bus reports healthy.
+  Cumulative, with no threshold and never a failure; the
+  detail carries the count only — never messageIds or
+  payloads (per-topic `TopicStats.dedupDropped` rows are not
+  graded here). The suggestion points at why the same
+  `messageId` arrives more than once.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck
