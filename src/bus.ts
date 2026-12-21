@@ -82861,6 +82861,13 @@ export class EventBus {
       // EB-679: cumulative total only — no per-topic rows exist for
       // this counter, and payloads never enter the snapshot.
       pressureShed: { total: stats.pendingPressure },
+      // EB-680: cumulative drop total plus live depth as context —
+      // no per-source rows exist for this counter, and payloads
+      // never enter the snapshot.
+      causalBufferDropped: {
+        total: stats.causalBuffer.droppedMessages,
+        depth: stats.causalBuffer.depth,
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

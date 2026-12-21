@@ -411,6 +411,25 @@ export interface DoctorInput {
    */
   pressureShed?: { total: number };
   /**
+   * Causal reorder-buffer drops (EB-680), copied from
+   * `getStats().causalBuffer.droppedMessages` (with the live
+   * `depth` as context only): early arrivals dropped drop-oldest
+   * from a full per-source reorder buffer
+   * (`causal.maxBufferPerSource`) whose dependencies never
+   * arrived, the expectation advancing past them — happens-before
+   * order given up for those messages. Grading looks at the
+   * cumulative total only; `depth` (messages currently buffered
+   * awaiting dependencies) never warns by itself, since a deep
+   * buffer that is still draining is legitimate. No per-source or
+   * per-subscriber rows exist for this counter, so none are
+   * invented here. Live stats always carry the total (zero when
+   * no subscriber opted into causal delivery or nothing has
+   * dropped), so absent means only an old snapshot. Count only:
+   * never payloads. `regressedMessages` is not graded here (a
+   * separate case).
+   */
+  causalBufferDropped?: { total: number; depth?: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2015,6 +2034,60 @@ function checkPressureShed(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkCausalBufferDropped(input: DoctorInput): HealthCheck {
+  // EB-680: a causal (happens-before) subscriber holds early
+  // arrivals in a bounded per-source reorder buffer
+  // (causal.maxBufferPerSource, default 1000). When a dependency
+  // never arrives the buffer fills and the oldest wait is dropped
+  // drop-oldest, the expectation advancing past it — the stream
+  // keeps moving, but happens-before order was given up for that
+  // message and its subscriber never sees it. The cumulative
+  // counter (getStats().causalBuffer.droppedMessages) never
+  // reached the doctor: no other check grades the causal gate, so
+  // once the buffer drains exportBusHealth() reports healthy with
+  // no trace that ordering was abandoned. Same cumulative family
+  // as EB-646/649/651/652/656/658/662/665/668/672/675/677/679:
+  // any total above zero warns and does not auto-clear, with no
+  // threshold, and it never fails: the bus itself is serving, only
+  // the dropped waits are lost. The live depth rides along as
+  // context in the detail but never grades — a deep buffer still
+  // awaiting dependencies is legitimate until it starts dropping.
+  // No per-source or per-subscriber rows exist for this counter,
+  // so the detail carries counts only — never payloads.
+  // Read-only: buffer bound and drop policy are unchanged;
+  // regressedMessages is not graded here (a separate case).
+  const causalBufferDropped = input.causalBufferDropped;
+  if (causalBufferDropped === undefined) {
+    return {
+      name: 'causal-buffer-dropped',
+      status: 'pass',
+      detail:
+        'no causal-buffer drops: no counters in this snapshot (it predates EB-680; live stats always carry them, zero when no causal message has been dropped from a full reorder buffer)',
+      suggestion: 'none',
+    };
+  }
+  const { total, depth } = causalBufferDropped;
+  const depthNote =
+    depth === undefined
+      ? ''
+      : `; ${depth} message(s) currently buffered awaiting dependencies`;
+  if (total === 0) {
+    return {
+      name: 'causal-buffer-dropped',
+      status: 'pass',
+      detail: `no causal-buffer drops: 0 causal message(s) dropped from a full per-source reorder buffer (maxBufferPerSource) since start${depthNote}`,
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'causal-buffer-dropped',
+    status: 'warn',
+    detail: `causal-buffer drops since start: ${total} causal message(s) dropped from a full per-source reorder buffer (maxBufferPerSource) — the oldest waits were abandoned and the expectation advanced past them, so happens-before order was given up for those messages and draining the buffer does not clear this counter${depthNote}`,
+    suggestion:
+      'inspect the causal sources whose dependencies never arrive (a stalled or lossy producer leaves gaps the buffer must abandon), and raise causal.maxBufferPerSource if the drops are unintended; the counter is cumulative and does not auto-clear — and compare getStats().causalBuffer.droppedMessages',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2190,6 +2263,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkAutoReplayExhausted(input),
     checkDlqExpired(input),
     checkPressureShed(input),
+    checkCausalBufferDropped(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

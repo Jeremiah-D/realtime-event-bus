@@ -100,14 +100,14 @@ test('a single shed already warns (no threshold, never fail)', () => {
 test('the check sits after dlq-expired in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 33);
+  assert.equal(names.length, 34);
   assert.equal(
     names.indexOf('pressure-shed'),
     names.indexOf('dlq-expired') + 1,
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('pressure-shed') + 1,
+    names.indexOf('causal-buffer-dropped') + 1,
   );
 });
 

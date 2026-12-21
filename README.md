@@ -8292,6 +8292,19 @@ Checks, in order:
   carries the count only — never payloads. The suggestion points
   at the slowest subscribers, scaling consumers, and the
   `maxPendingMessages` budget configuration.
+- `causal-buffer-dropped` — causal (happens-before) messages
+  dropped drop-oldest from a full per-source reorder buffer
+  (`causal.maxBufferPerSource`) whose dependencies never arrived
+  warn on any count since start: the expectation advanced past
+  them, so ordering was given up for those messages and their
+  subscribers never saw them, and no other check grades the
+  causal gate, so once the buffer drains the loss would otherwise
+  leave no trace while the bus reports healthy. Cumulative, with
+  no threshold and never a failure; the live buffer depth rides
+  along as context but never grades by itself, and the detail
+  carries counts only — never payloads (`regressedMessages` is
+  not graded here). The suggestion points at the sources whose
+  dependencies never arrive and the `maxBufferPerSource` bound.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck
