@@ -87911,6 +87911,7 @@ export class EventBus {
       this.keyTtlRules,
       this.payloadHistogramRules,
       this.delayedTopicPriorities,
+      this.topicDurableLogMaxAgeMs,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -88037,6 +88038,14 @@ export class EventBus {
       const delayedTopicPriority = this.delayedTopicPriorities.get(pattern);
       if (delayedTopicPriority !== undefined) {
         rule.delayedTopicPriority = delayedTopicPriority;
+      }
+      // Direct map read: the snapshot carries the override as
+      // registered for this concrete topic, pinned against the
+      // bus-global bound exported separately above. Already-evicted
+      // history is log state and never exported.
+      const topicDurableLogMaxAgeMs = this.topicDurableLogMaxAgeMs.get(pattern);
+      if (topicDurableLogMaxAgeMs !== undefined) {
+        rule.topicDurableLogMaxAgeMs = topicDurableLogMaxAgeMs;
       }
       topicRules[pattern] = rule;
     }
@@ -88332,6 +88341,19 @@ export class EventBus {
         // `undefined` clears. The setter re-validates finiteness.
         if (after === undefined) this.clearDelayedTopicPriority(pattern);
         else this.setDelayedTopicPriority(pattern, after as number);
+        return;
+      case 'topicDurableLogMaxAgeMs':
+        // One setter for install and clear (`undefined` unpins the
+        // topic back onto the live global bound). It throws without
+        // a durable log, so restoring onto a bus that cannot honour
+        // the pin fails the apply and rolls back — never a silent
+        // skip. Diff order lands the global bound first, so the
+        // override pins against the restored global value.
+        this.setTopicDurableLogMaxAgeMs(
+          pattern,
+          after as number | undefined,
+          'config-apply',
+        );
         return;
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;

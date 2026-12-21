@@ -27,7 +27,9 @@
  *   (`lookback`, EB-671), per-key TTL rule for keyed-compacted
  *   durable logs (`keyTtlMs`, EB-673), payload-size histogram rule
  *   (`payloadHistogram`, EB-674), delayed-delivery topic priority
- *   rule (`delayedTopicPriority`, EB-676). The bus-level
+ *   rule (`delayedTopicPriority`, EB-676), per-topic durable-log
+ *   age-retention override (`topicDurableLogMaxAgeMs`, EB-678).
+ *   The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
  * Deliberately NOT covered: schema validators and route predicates are
@@ -252,6 +254,25 @@ export interface TopicRuleConfig {
    * and is not snapshotted here.
    */
   delayedTopicPriority?: number;
+  /**
+   * Per-topic durable-log age-retention override (EB-678), as stored
+   * by `setTopicDurableLogMaxAgeMs`: this concrete topic's own
+   * retention bound in milliseconds, pinned so later moves of the
+   * bus-global `durableLogMaxAgeMs` do not move it. The field name
+   * deliberately differs from the global snapshot field so the two
+   * layers never collide in a diff path. Pure data (a positive
+   * finite number), so it round-trips exactly; the already-evicted
+   * history is log state, not configuration, and never travels.
+   * Absent means no override — the topic follows the live global
+   * bound. Applying an override (or clearing one) requires the
+   * target bus to have a durable log — without one the setter
+   * throws and the apply rolls back (fail-closed) rather than
+   * silently dropping the pin. The other per-topic durable-log
+   * dimensions (entry/byte bounds, dedup, rotation, readback,
+   * retained segments) are separate rule tables and are not
+   * snapshotted here.
+   */
+  topicDurableLogMaxAgeMs?: number;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -608,6 +629,17 @@ function assertTopicRule(rule: unknown, where: string): void {
     // absence — so there is no sign/range check beyond finiteness.
     assertFiniteNumber(r.delayedTopicPriority, `${where}.delayedTopicPriority`);
   }
+  if (r.topicDurableLogMaxAgeMs !== undefined) {
+    // Mirrors `setTopicDurableLogMaxAgeMs`: a positive finite
+    // number. The durable-log precondition is the setter's,
+    // enforced at apply time (fail-closed rollback).
+    assertFiniteNumber(r.topicDurableLogMaxAgeMs, `${where}.topicDurableLogMaxAgeMs`);
+    if ((r.topicDurableLogMaxAgeMs as number) <= 0) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.topicDurableLogMaxAgeMs must be a positive finite number`,
+      );
+    }
+  }
   if (r.retainedTtlMs !== undefined) {
     assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
     if ((r.retainedTtlMs as number) < 0) {
@@ -680,6 +712,11 @@ export function diffConfigSnapshots(
     'keyTtlMs',
     'payloadHistogram',
     'delayedTopicPriority',
+    // Tail-appended (EB-678): the global `durableLogMaxAgeMs`
+    // retention change diffs before every topic rule, so on apply
+    // the global bound lands first and the per-topic override then
+    // pins its topic against that very move.
+    'topicDurableLogMaxAgeMs',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;

@@ -7074,7 +7074,15 @@ priority rule `delayedTopicPriority` — the
 finite number with negative values legal and a registered `0`
 round-tripping as a real rule distinct from absence; the pending
 delayed schedules themselves never travel, and the key-level form
-`setDelayedPriorityByKey` is not snapshotted)
+`setDelayedPriorityByKey` is not snapshotted — and the per-topic
+durable-log age-retention override `topicDurableLogMaxAgeMs` — the
+`setTopicDurableLogMaxAgeMs` bound pinning one concrete topic
+against later moves of the bus-global `durableLogMaxAgeMs`, EB-678,
+the bound only, never the already-evicted history; applying it to
+a bus without a durable log fails closed and rolls back rather
+than silently dropping the pin, and the global bound lands before
+the override on apply so the pin holds against the restored
+global value)
 export as one JSON-safe snapshot (`v: 1`).
 
 ```ts
