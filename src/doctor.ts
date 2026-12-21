@@ -399,6 +399,18 @@ export interface DoctorInput {
    */
   dlqExpired?: { total: number };
   /**
+   * Publish pressure sheds (EB-679), copied from
+   * `getStats().pendingPressure`: publishes shed whole at admission
+   * because the bus-wide fan-out pressure budget
+   * (`EventBusOptions.maxPendingMessages`, EB-156) was full — the
+   * matched subscribers never saw them. No per-topic rows exist for
+   * this counter, so none are invented here. Live stats always
+   * carry the total (zero when no budget is configured or nothing
+   * has shed), so absent means only an old snapshot. Count only:
+   * never payloads.
+   */
+  pressureShed?: { total: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -1955,6 +1967,54 @@ function checkDlqExpired(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkPressureShed(input: DoctorInput): HealthCheck {
+  // EB-679: a publish that would push the bus-wide pending backlog
+  // past the fan-out pressure budget
+  // (EventBusOptions.maxPendingMessages, EB-156) is shed whole at
+  // admission — deliberately, to protect the bus from a slow
+  // subscriber's backlog — and its matched subscribers never see
+  // it. The cumulative counter (getStats().pendingPressure) never
+  // reached the doctor: subscriber-lag grades the live watermark
+  // and slow-subscribers the live dwell ranking, so once the
+  // backlog drains both pass again and exportBusHealth() reports
+  // healthy with no trace that publishes were dropped to shed
+  // load. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677: any total
+  // above zero warns and does not auto-clear, with no threshold,
+  // and it never fails: the bus itself is serving, only the shed
+  // publishes are lost. No per-topic rows exist for this counter,
+  // so the detail carries the count only — never payloads.
+  // Read-only: the budget, shed policy, and admission semantics
+  // are unchanged.
+  const pressureShed = input.pressureShed;
+  if (pressureShed === undefined) {
+    return {
+      name: 'pressure-shed',
+      status: 'pass',
+      detail:
+        'no publish pressure sheds: no counters in this snapshot (it predates EB-679; live stats always carry them, zero when no publish has been shed by the fan-out pressure budget)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = pressureShed;
+  if (total === 0) {
+    return {
+      name: 'pressure-shed',
+      status: 'pass',
+      detail:
+        'no publish pressure sheds: 0 publish(es) shed by the bus-wide fan-out pressure budget (maxPendingMessages) since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'pressure-shed',
+    status: 'warn',
+    detail: `publish pressure sheds since start: ${total} publish(es) shed by the bus-wide fan-out pressure budget (maxPendingMessages) — matched subscribers never saw them, and draining the pending backlog does not clear this counter`,
+    suggestion:
+      'inspect the slowest subscribers for the backlog that filled the pending budget, scale consumers or raise maxPendingMessages if the sheds are unintended; the counter is cumulative and does not auto-clear — and compare getStats().pendingPressure',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2129,6 +2189,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkSubscriberOversizeDropped(input),
     checkAutoReplayExhausted(input),
     checkDlqExpired(input),
+    checkPressureShed(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

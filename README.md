@@ -8282,6 +8282,16 @@ Checks, in order:
   threshold and never a failure; the detail carries the count
   only — never payloads. The suggestion points at the `maxAgeMs`
   TTL configuration and replaying entries before they expire.
+- `pressure-shed` — publishes shed whole at admission because the
+  bus-wide fan-out pressure budget (`maxPendingMessages`, EB-156)
+  was full warn on any count since start: the matched subscribers
+  never saw them, and `subscriber-lag` / `slow-subscribers` grade
+  only the live backlog, so once it drains the loss would
+  otherwise leave no trace while the bus reports healthy.
+  Cumulative, with no threshold and never a failure; the detail
+  carries the count only — never payloads. The suggestion points
+  at the slowest subscribers, scaling consumers, and the
+  `maxPendingMessages` budget configuration.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck
