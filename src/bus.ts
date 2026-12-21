@@ -87909,6 +87909,7 @@ export class EventBus {
       this.lookbackRules,
       this.keyTtlRules,
       this.payloadHistogramRules,
+      this.delayedTopicPriorities,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -88026,6 +88027,15 @@ export class EventBus {
       const payloadHistogramBuckets = this.payloadHistogramRules.get(pattern);
       if (payloadHistogramBuckets !== undefined) {
         rule.payloadHistogram = { buckets: [...payloadHistogramBuckets] };
+      }
+      // Direct map read, not the match-resolved priority lookup: the
+      // snapshot carries the rule as registered for this pattern,
+      // and a registered 0 (which still beats a wildcard rule for
+      // an exact topic) must be written out. Pending delayed
+      // schedules are runtime state and never exported.
+      const delayedTopicPriority = this.delayedTopicPriorities.get(pattern);
+      if (delayedTopicPriority !== undefined) {
+        rule.delayedTopicPriority = delayedTopicPriority;
       }
       topicRules[pattern] = rule;
     }
@@ -88316,6 +88326,12 @@ export class EventBus {
         this.setTopicPayloadHistogram(pattern, { buckets: a.buckets });
         return;
       }
+      case 'delayedTopicPriority':
+        // `after === 0` is a registered rule, not a removal — only
+        // `undefined` clears. The setter re-validates finiteness.
+        if (after === undefined) this.clearDelayedTopicPriority(pattern);
+        else this.setDelayedTopicPriority(pattern, after as number);
+        return;
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;
         if (a === undefined) {

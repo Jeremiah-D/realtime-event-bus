@@ -7068,7 +7068,13 @@ histogram rule `payloadHistogram` — the
 `setTopicPayloadHistogram` `{ buckets }` boundaries admitted
 publishes are sampled into, EB-674, boundaries only, never the
 accumulated counts; re-applying the same boundaries is a no-op
-and does not reset live counts)
+and does not reset live counts — and the delayed-delivery topic
+priority rule `delayedTopicPriority` — the
+`setDelayedTopicPriority` same-tick fan-out priority, EB-676, any
+finite number with negative values legal and a registered `0`
+round-tripping as a real rule distinct from absence; the pending
+delayed schedules themselves never travel, and the key-level form
+`setDelayedPriorityByKey` is not snapshotted)
 export as one JSON-safe snapshot (`v: 1`).
 
 ```ts

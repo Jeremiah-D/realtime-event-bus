@@ -26,7 +26,8 @@
  *   (`redactionFields`, EB-670), in-memory lookback retention rule
  *   (`lookback`, EB-671), per-key TTL rule for keyed-compacted
  *   durable logs (`keyTtlMs`, EB-673), payload-size histogram rule
- *   (`payloadHistogram`, EB-674). The bus-level
+ *   (`payloadHistogram`, EB-674), delayed-delivery topic priority
+ *   rule (`delayedTopicPriority`, EB-676). The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
  * Deliberately NOT covered: schema validators and route predicates are
@@ -233,6 +234,24 @@ export interface TopicRuleConfig {
    * changes nothing.
    */
   payloadHistogram?: TopicPayloadHistogramConfig;
+  /**
+   * Delayed-delivery topic priority rule (EB-676), as stored by
+   * `setDelayedTopicPriority`: when one sweep pass finds several
+   * delayed schedules due at once, higher-priority topics fan out
+   * first, so a burst of low-priority delayed traffic cannot starve
+   * a high-priority topic due in the same pass. Pure data (any
+   * finite number — negative and fractional values are legal), so
+   * it round-trips exactly; the pending schedules themselves are
+   * runtime state, not configuration, and never travel. Absent
+   * means no rule (the topic resolves to priority 0, or to a
+   * matching wildcard rule); a registered `0` is a real rule — an
+   * exact-topic `0` still wins over a wildcard rule — and must
+   * round-trip distinct from absence, hence the `!== undefined`
+   * tests in export/apply. The key-level form
+   * (`setDelayedPriorityByKey`, EB-253) is a separate rule table
+   * and is not snapshotted here.
+   */
+  delayedTopicPriority?: number;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -583,6 +602,12 @@ function assertTopicRule(rule: unknown, where: string): void {
       }
     }
   }
+  if (r.delayedTopicPriority !== undefined) {
+    // Mirrors `setDelayedTopicPriority`: any finite number. Negative
+    // and zero are legal — 0 is a registered rule, distinct from
+    // absence — so there is no sign/range check beyond finiteness.
+    assertFiniteNumber(r.delayedTopicPriority, `${where}.delayedTopicPriority`);
+  }
   if (r.retainedTtlMs !== undefined) {
     assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
     if ((r.retainedTtlMs as number) < 0) {
@@ -654,6 +679,7 @@ export function diffConfigSnapshots(
     'lookback',
     'keyTtlMs',
     'payloadHistogram',
+    'delayedTopicPriority',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;
