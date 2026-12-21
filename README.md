@@ -8262,6 +8262,18 @@ Checks, in order:
   currently equals this total, so it is not graded separately).
   The suggestion points at `getDeadLetterMessages(subId)` and the
   `maxAutoReplayAttempts` budget configuration.
+- `dlq-expired` — dead letters that outlived their TTL
+  (`DeadLetterOptions.maxAgeMs`, EB-145) and were dropped by the
+  lazy sweep — including entries that expired while awaiting
+  approval (EB-233) — warn on any count since start: expired
+  entries can never be replayed, and `dead-letter-backlog` grades
+  only the live DLQ stock, so once the sweep runs the loss would
+  otherwise leave no trace while the bus reports healthy — the
+  same blind spot `auto-replay-exhausted` closed, on the TTL path
+  that needs no auto-replay configuration. Cumulative, with no
+  threshold and never a failure; the detail carries the count
+  only — never payloads. The suggestion points at the `maxAgeMs`
+  TTL configuration and replaying entries before they expire.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

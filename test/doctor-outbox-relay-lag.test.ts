@@ -134,13 +134,17 @@ test('a custom outboxLagWarnMs moves the threshold both ways', () => {
   assert.equal(check(loose, 'outbox-relay-lag').status, 'pass');
 });
 
-test('the check sits after auto-replay-exhausted in the fixed order', () => {
+test('the check sits after dlq-expired in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 31);
+  assert.equal(names.length, 32);
+  assert.equal(
+    names.indexOf('dlq-expired'),
+    names.indexOf('auto-replay-exhausted') + 1,
+  );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('auto-replay-exhausted') + 1,
+    names.indexOf('dlq-expired') + 1,
   );
   assert.equal(names.indexOf('admission-webhook-denials'), names.indexOf('outbox-relay-lag') + 1);
   assert.equal(names.indexOf('partition-coverage'), names.indexOf('admission-webhook-denials') + 1);

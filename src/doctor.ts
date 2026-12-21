@@ -388,6 +388,17 @@ export interface DoctorInput {
    */
   autoReplayExhausted?: { total: number };
   /**
+   * Dead-letter TTL expirations (EB-677), copied from
+   * `getStats().dlqExpiredMessages`: entries dropped by the lazy
+   * `DeadLetterOptions.maxAgeMs` sweep (EB-145), including pending
+   * approvals that aged out awaiting approval (EB-233). No
+   * per-topic or per-subscriber rows exist for this counter, so
+   * none are invented here. Live stats always carry the total
+   * (zero when no entry has expired), so absent means only an old
+   * snapshot. Count only: never payloads.
+   */
+  dlqExpired?: { total: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -1895,6 +1906,55 @@ function checkAutoReplayExhausted(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkDlqExpired(input: DoctorInput): HealthCheck {
+  // EB-677: a dead letter that outlives its TTL
+  // (DeadLetterOptions.maxAgeMs, EB-145) is dropped by the lazy
+  // sweep — including entries that expired while awaiting approval
+  // (EB-233) — and can never be replayed: another terminal loss
+  // point of the reliable-delivery path, reachable without any
+  // auto-replay configuration. The cumulative counter
+  // (getStats().dlqExpiredMessages) never reached the doctor:
+  // checkDeadLetterBacklog grades only the live DLQ stock, so once
+  // the expired entries are swept the backlog check passes again
+  // and exportBusHealth() reports healthy with no trace of the
+  // loss — the same blind spot EB-675 closed for auto-replay
+  // exhaustion, on the TTL path. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675: any total
+  // above zero warns and does not auto-clear, with no threshold,
+  // and it never fails: the bus itself is serving, only the
+  // expired messages are lost. No per-topic or per-subscriber
+  // rows exist for this counter, so the detail carries the count
+  // only — never payloads. Read-only: TTL, sweep, and replay
+  // semantics are unchanged; the doctor does not sweep.
+  const dlqExpired = input.dlqExpired;
+  if (dlqExpired === undefined) {
+    return {
+      name: 'dlq-expired',
+      status: 'pass',
+      detail:
+        'no dead-letter TTL expirations: no counters in this snapshot (it predates EB-677; live stats always carry them, zero when no dead letter has expired past its maxAgeMs TTL)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = dlqExpired;
+  if (total === 0) {
+    return {
+      name: 'dlq-expired',
+      status: 'pass',
+      detail:
+        'no dead-letter TTL expirations: 0 dead letter(s) expired past their maxAgeMs TTL and were dropped since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'dlq-expired',
+    status: 'warn',
+    detail: `dead-letter TTL expirations since start: ${total} dead letter(s) expired past their maxAgeMs TTL and were dropped — expired entries can never be replayed, and draining the dead-letter queue does not clear this counter`,
+    suggestion:
+      'review the DeadLetterOptions.maxAgeMs TTL against how quickly dead letters are actually triaged, and replay entries before they expire if the loss is unintended; the counter is cumulative and does not auto-clear — and compare getStats().dlqExpiredMessages',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2068,6 +2128,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkSequenceGaps(input),
     checkSubscriberOversizeDropped(input),
     checkAutoReplayExhausted(input),
+    checkDlqExpired(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

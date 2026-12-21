@@ -82857,6 +82857,7 @@ export class EventBus {
       // EB-675: cumulative total only — no per-topic rows exist for
       // this counter, and payloads never enter the snapshot.
       autoReplayExhausted: { total: stats.autoReplayExhausted },
+      dlqExpired: { total: stats.dlqExpiredMessages },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,
