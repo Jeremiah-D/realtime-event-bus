@@ -8332,6 +8332,21 @@ Checks, in order:
   payloads (per-topic `TopicStats.dedupDropped` rows are not
   graded here). The suggestion points at why the same
   `messageId` arrives more than once.
+- `backpressure-rejected` — `tryPublish` calls shed before
+  admission because a matched subscriber's live queue sat at
+  or above its high-water mark: a slow consumer forced
+  publish-side shedding. The producer is told synchronously
+  (`{ admitted: false, reason: 'backpressure' }`) and can back
+  off, so the shed is signalled, not silent — but any count
+  since start warns, since once the queue drains the episode
+  would otherwise leave no trace while the bus reports
+  healthy. Cumulative, with no threshold and never a failure;
+  the detail carries the count only — never payloads or
+  subscriber identities (per-topic
+  `TopicStats.backpressureRejected` rows are not graded
+  here). The suggestion points at the slow subscriber behind
+  the high-water mark and at producers retrying shed
+  publishes instead of dropping them.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

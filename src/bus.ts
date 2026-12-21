@@ -82875,6 +82875,10 @@ export class EventBus {
       // EB-682: cumulative dedup-drop total only — messageIds and
       // payloads never enter the snapshot.
       dedupDropped: { total: stats.dedupDropped },
+      // EB-683: cumulative backpressure-rejection total only —
+      // payloads and subscriber identities never enter the
+      // snapshot.
+      backpressureRejected: { total: stats.backpressureRejected },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

@@ -458,6 +458,19 @@ export interface DoctorInput {
    */
   dedupDropped?: { total: number };
   /**
+   * Backpressure rejections (EB-683), copied from
+   * `getStats().backpressureRejected`: `tryPublish` calls shed
+   * before admission because a matched subscriber's live queue
+   * sat at or above its high-water mark (EB-193). Grading looks
+   * at the cumulative total only. Live stats always carry the
+   * total (zero when no producer used `tryPublish` or no queue
+   * has reached its mark), so absent means only an old snapshot.
+   * Count only: never payloads or subscriber identities.
+   * Per-topic `TopicStats.backpressureRejected` rows are not
+   * graded here (separate case).
+   */
+  backpressureRejected?: { total: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2211,6 +2224,54 @@ function checkDedupDropped(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkBackpressureRejected(input: DoctorInput): HealthCheck {
+  // EB-683: tryPublish sheds a publish before admission when a
+  // matched subscriber's live queue sits at or above its
+  // high-water mark, and each shed increments the cumulative
+  // counter (getStats().backpressureRejected). The producer is
+  // told synchronously ({ admitted: false, reason:
+  // 'backpressure' }) and can back off, so the shed is signalled,
+  // not silent — but a nonzero total proves a slow consumer
+  // forced publish-side shedding, and no other check grades
+  // that: once the queue drains, exportBusHealth() reports
+  // healthy with no trace producers were turned away. Same
+  // cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682:
+  // any total above zero warns and does not auto-clear, with no
+  // threshold, and it never fails: the bus itself is serving
+  // and shedding under backpressure is the designed signal.
+  // Count only — never payloads or subscriber identities.
+  // Read-only: tryPublish semantics and TopicStats rows are
+  // unchanged.
+  const backpressureRejected = input.backpressureRejected;
+  if (backpressureRejected === undefined) {
+    return {
+      name: 'backpressure-rejected',
+      status: 'pass',
+      detail:
+        'no backpressure rejections: no counters in this snapshot (it predates EB-683; live stats always carry them, zero when no tryPublish has been shed)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = backpressureRejected;
+  if (total === 0) {
+    return {
+      name: 'backpressure-rejected',
+      status: 'pass',
+      detail:
+        'no backpressure rejections: 0 tryPublish calls shed since start because a matched subscriber queue sat at or above its high-water mark',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'backpressure-rejected',
+    status: 'warn',
+    detail: `backpressure rejections since start: ${total} tryPublish calls shed because a matched subscriber queue sat at or above its high-water mark — the producer was told synchronously and could back off, but a slow consumer forced publish-side shedding and the counter does not auto-clear when the queue drains`,
+    suggestion:
+      'find the slow subscriber behind the high-water mark (its handler speed, queueSize, or highWaterMarkRatio) and check producers retry shed publishes instead of dropping them; the counter is cumulative and does not auto-clear — and compare getStats().backpressureRejected',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2389,6 +2450,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkCausalBufferDropped(input),
     checkBarrierOverflowed(input),
     checkDedupDropped(input),
+    checkBackpressureRejected(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),
