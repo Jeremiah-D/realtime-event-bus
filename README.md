@@ -8361,6 +8361,19 @@ Checks, in order:
   names or payloads. The suggestion points at the mitigated
   stream behind the shed and at whether shed arrivals need
   replay from elsewhere.
+- `missed-deadline` — messages handed to a handler at or past
+  their EDF scheduling deadline (`PublishOptions.deadlineMs`
+  without `deadlineAt`, EB-204): they were still delivered,
+  stamped `missedDeadline`, but the delivery missed its
+  scheduling target. Any count since start warns, since once
+  later deliveries land on time the misses would otherwise
+  leave no trace while the bus reports healthy. Cumulative,
+  with no threshold and never a failure; the detail carries
+  the count only — never topic names or payloads. The
+  suggestion points at comparing
+  `getStats().missedDeadlineMessages` over time and at why EDF
+  hand-offs are landing late (backlog, slow handlers, tight
+  deadlines, delayed publishes eating the deadline).
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

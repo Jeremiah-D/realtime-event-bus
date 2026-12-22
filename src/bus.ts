@@ -82882,6 +82882,9 @@ export class EventBus {
       // EB-684: cumulative hot-key shed total only — key names
       // and payloads never enter the snapshot.
       hotKeyShed: { total: stats.hotKeyShedMessages },
+      // EB-685: cumulative missed-EDF-deadline total only — topic
+      // names and payloads never enter the snapshot.
+      missedDeadline: { total: stats.missedDeadlineMessages },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

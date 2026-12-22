@@ -482,6 +482,21 @@ export interface DoctorInput {
    */
   hotKeyShed?: { total: number };
   /**
+   * Missed EDF deadlines (EB-685), copied from
+   * `getStats().missedDeadlineMessages`: messages handed to a
+   * handler at or past their EDF scheduling deadline
+   * (`PublishOptions.deadlineMs` without `deadlineAt`, EB-204).
+   * They were still delivered, stamped `missedDeadline` — the
+   * delivery missed its scheduling target. Grading looks at the
+   * cumulative total only (the per-topic sum, counting each
+   * hand-off once). Live stats always carry the total (zero when
+   * no EDF deadline was ever published or missed), so absent
+   * means only an old snapshot. Count only: never topic names
+   * or payloads. Per-topic `TopicStats.missedDeadlineMessages`
+   * rows are not graded here (separate case).
+   */
+  missedDeadline?: { total: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2330,6 +2345,52 @@ function checkHotKeyShed(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkMissedDeadline(input: DoctorInput): HealthCheck {
+  // EB-685: a message published with an EDF scheduling deadline
+  // (`PublishOptions.deadlineMs` without `deadlineAt`, EB-204)
+  // that is handed to a handler at or past that deadline is
+  // still delivered, stamped `missedDeadline`, and each such
+  // hand-off increments the cumulative counter
+  // (getStats().missedDeadlineMessages, the per-topic sum). The
+  // delivery happened, but it missed its scheduling target, and
+  // no other check grades that: once later deliveries land on
+  // time, exportBusHealth() reports healthy with no trace
+  // deadlines were missed. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684:
+  // any total above zero warns and does not auto-clear, with no
+  // threshold, and it never fails: the bus itself is serving
+  // and EDF misses are a scheduling signal, not an outage.
+  // Count only — never topic names or payloads. Read-only: EDF
+  // scheduling and deadline semantics are unchanged.
+  const missedDeadline = input.missedDeadline;
+  if (missedDeadline === undefined) {
+    return {
+      name: 'missed-deadline',
+      status: 'pass',
+      detail:
+        'no missed EDF deadlines: no counters in this snapshot (it predates EB-685; live stats always carry them, zero when no EDF deadline was ever published or missed)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = missedDeadline;
+  if (total === 0) {
+    return {
+      name: 'missed-deadline',
+      status: 'pass',
+      detail:
+        'no missed EDF deadlines: 0 messages handed to a handler at or past their EDF scheduling deadline since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'missed-deadline',
+    status: 'warn',
+    detail: `missed EDF deadlines since start: ${total} messages handed to a handler at or past their EDF scheduling deadline — they were still delivered, stamped missedDeadline, but the delivery missed its scheduling target and the counter does not auto-clear when later deliveries land on time`,
+    suggestion:
+      'investigate why EDF hand-offs are landing late (queue backlog ahead of deadline-carrying messages, slow handlers, deadlines set tighter than the drain can meet, or delayed publishes eating the deadline); the counter is cumulative and does not auto-clear — and compare getStats().missedDeadlineMessages',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2510,6 +2571,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkDedupDropped(input),
     checkBackpressureRejected(input),
     checkHotKeyShed(input),
+    checkMissedDeadline(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),
