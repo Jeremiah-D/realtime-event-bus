@@ -531,6 +531,21 @@ export interface DoctorInput {
     byTopic: Array<{ topic: string; conflicts: number }>;
   };
   /**
+   * Payload structural drift (EB-688), copied from
+   * `getStats().schemaDrifts`: drift events detected by per-topic
+   * payload fingerprint watchers (EB-200,
+   * `setTopicSchemaFingerprint` + `promoteTopicSchemaFingerprint`)
+   * when an admitted publish's field-path set differs from the
+   * promoted baseline. Detection is observe-only — drift never
+   * blocks the publish — so this is the early-warning signal for
+   * a producer silently changing payload shape. Grading looks at
+   * the cumulative total only; it does not auto-clear. Live stats
+   * always carry the total (zero when no watcher ever fired), so
+   * absent means only an old snapshot. Count only: never topic
+   * names or payloads.
+   */
+  schemaDrifts?: { total: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2530,6 +2545,51 @@ function checkMirrorConflicts(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkSchemaDrift(input: DoctorInput): HealthCheck {
+  // EB-688: a per-topic payload fingerprint watcher (EB-200:
+  // setTopicSchemaFingerprint + promoteTopicSchemaFingerprint)
+  // that sees an admitted publish whose field-path set differs
+  // from the promoted baseline fires onDrift and increments the
+  // cumulative counter (getStats().schemaDrifts). Detection is
+  // observe-only — drift never blocks the publish — and no other
+  // check grades it: a producer silently changing payload shape
+  // keeps publishing while exportBusHealth() reports healthy.
+  // Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687:
+  // any total above zero warns and does not auto-clear, with no
+  // threshold, and it never fails: the bus itself is serving and
+  // the drifted publishes were delivered. Count only — never
+  // topic names or payloads. Read-only: fingerprint watching and
+  // admission semantics are unchanged.
+  const schemaDrifts = input.schemaDrifts;
+  if (schemaDrifts === undefined) {
+    return {
+      name: 'schema-drift',
+      status: 'pass',
+      detail:
+        'no payload schema drift: no counters in this snapshot (it predates EB-688; live stats always carry them, zero when no fingerprint watcher ever detected drift)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = schemaDrifts;
+  if (total === 0) {
+    return {
+      name: 'schema-drift',
+      status: 'pass',
+      detail:
+        'no payload schema drift: 0 payload structural drift events detected by fingerprint watchers since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'schema-drift',
+    status: 'warn',
+    detail: `payload schema drift since start: ${total} payload structural drift events detected by fingerprint watchers (an admitted publish's field-path set differed from the promoted baseline) — detection is observe-only and never blocked those publishes, so a producer may have silently changed payload shape, and the counter does not auto-clear when later publishes match the baseline again`,
+    suggestion:
+      'check the producers behind the watched topics for a silent payload shape change (fields added or removed against the promoted fingerprint baseline) and whether the baseline should be re-promoted via setTopicSchemaFingerprint/promoteTopicSchemaFingerprint once the new shape is intended; the counter is cumulative and does not auto-clear — and compare getStats().schemaDrifts',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2713,6 +2773,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkMissedDeadline(input),
     checkDelayedCapacityRejected(input),
     checkMirrorConflicts(input),
+    checkSchemaDrift(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

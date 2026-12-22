@@ -137,14 +137,14 @@ test('a custom outboxLagWarnMs moves the threshold both ways', () => {
 test('the check sits after barrier-overflowed in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 41);
+  assert.equal(names.length, 42);
   assert.equal(
     names.indexOf('dlq-expired'),
     names.indexOf('auto-replay-exhausted') + 1,
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('mirror-conflicts') + 1,
+    names.indexOf('schema-drift') + 1,
   );
   assert.equal(names.indexOf('admission-webhook-denials'), names.indexOf('outbox-relay-lag') + 1);
   assert.equal(names.indexOf('partition-coverage'), names.indexOf('admission-webhook-denials') + 1);

@@ -8401,6 +8401,18 @@ Checks, in order:
   payloads. The suggestion points at clock skew between
   buses, concurrent writes to the same key, and looped-back
   writes arbitrating twice.
+- `schema-drift` — payload structural drift events detected by
+  per-topic fingerprint watchers (EB-200): an admitted publish's
+  field-path set differed from the promoted baseline, so a
+  producer may have silently changed payload shape. Detection
+  is observe-only and never blocks the publish, but any count
+  since start warns, since the drifted publishes keep flowing
+  while the bus reports healthy. Cumulative, with no threshold
+  and never a failure; the detail carries the count only —
+  never topic names or payloads. The suggestion points at the
+  producers behind the watched topics, at re-promoting the
+  fingerprint baseline once a new shape is intended, and at
+  comparing `getStats().schemaDrifts` over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

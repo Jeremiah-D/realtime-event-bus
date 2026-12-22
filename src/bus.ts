@@ -82903,6 +82903,9 @@ export class EventBus {
           conflicts: row.conflicts,
         })),
       },
+      // EB-688: cumulative payload schema-drift total only —
+      // topic names and payloads never enter the snapshot.
+      schemaDrifts: { total: stats.schemaDrifts },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,
