@@ -8347,6 +8347,20 @@ Checks, in order:
   here). The suggestion points at the slow subscriber behind
   the high-water mark and at producers retrying shed
   publishes instead of dropping them.
+- `hot-key-shed` — keyed messages dropped at fan-out because
+  their (subscriber, key) stream was under hot-key
+  auto-mitigation (EB-115): the stream's reorder buffer hit
+  the hotspot threshold, so out-of-order arrivals were shed
+  instead of piling on (their keySeqs marked skipped so the
+  stream never hangs on the gap). The shed is by design, but
+  those arrivals never reached the subscriber — any count
+  since start warns, since once the stream recovers the
+  episode would otherwise leave no trace while the bus
+  reports healthy. Cumulative, with no threshold and never a
+  failure; the detail carries the count only — never key
+  names or payloads. The suggestion points at the mitigated
+  stream behind the shed and at whether shed arrivals need
+  replay from elsewhere.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

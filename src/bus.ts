@@ -82879,6 +82879,9 @@ export class EventBus {
       // payloads and subscriber identities never enter the
       // snapshot.
       backpressureRejected: { total: stats.backpressureRejected },
+      // EB-684: cumulative hot-key shed total only — key names
+      // and payloads never enter the snapshot.
+      hotKeyShed: { total: stats.hotKeyShedMessages },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

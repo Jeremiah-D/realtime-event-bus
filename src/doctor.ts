@@ -471,6 +471,17 @@ export interface DoctorInput {
    */
   backpressureRejected?: { total: number };
   /**
+   * Hot-key shed messages (EB-684), copied from
+   * `getStats().hotKeyShedMessages`: keyed messages dropped at
+   * fan-out because their (subscriber, key) stream was under
+   * hot-key auto-mitigation (EB-115). Grading looks at the
+   * cumulative total only. Live stats always carry the total
+   * (zero when no subscriber enabled auto-mitigation or no
+   * mitigated stream has shed), so absent means only an old
+   * snapshot. Count only: never key names or payloads.
+   */
+  hotKeyShed?: { total: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2272,6 +2283,53 @@ function checkBackpressureRejected(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkHotKeyShed(input: DoctorInput): HealthCheck {
+  // EB-684: when a (subscriber, key) stream's reorder buffer
+  // reaches the hotspot threshold with auto-mitigation enabled,
+  // out-of-order arrivals for that stream are dropped at fan-out
+  // instead of piling onto the buffer (their keySeqs are marked
+  // skipped so the stream never hangs on the gap), and each drop
+  // increments the cumulative counter
+  // (getStats().hotKeyShedMessages). The shed is by design, but
+  // those arrivals never reached the subscriber, and no other
+  // check grades that: once the stream recovers,
+  // exportBusHealth() reports healthy with no trace messages
+  // were shed. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683:
+  // any total above zero warns and does not auto-clear, with no
+  // threshold, and it never fails: the bus itself is serving
+  // and shedding under mitigation is the designed protection.
+  // Count only — never key names or payloads. Read-only:
+  // hotspot detection and mitigation thresholds are unchanged.
+  const hotKeyShed = input.hotKeyShed;
+  if (hotKeyShed === undefined) {
+    return {
+      name: 'hot-key-shed',
+      status: 'pass',
+      detail:
+        'no hot-key shed messages: no counters in this snapshot (it predates EB-684; live stats always carry them, zero when no mitigated stream has shed)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = hotKeyShed;
+  if (total === 0) {
+    return {
+      name: 'hot-key-shed',
+      status: 'pass',
+      detail:
+        'no hot-key shed messages: 0 keyed messages shed since start by hot-key auto-mitigation',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'hot-key-shed',
+    status: 'warn',
+    detail: `hot-key shed messages since start: ${total} keyed messages dropped at fan-out because their (subscriber, key) stream was under hot-key auto-mitigation — their keySeqs were marked skipped so the stream never hangs on the gap, but those arrivals never reached the subscriber and the counter does not auto-clear when the stream recovers`,
+    suggestion:
+      'find the mitigated stream behind the shed (getStats().hotKeys, its thresholdDepth/recoverDepth, and why one key piles up out of order) and check whether shed arrivals need replay from elsewhere; the counter is cumulative and does not auto-clear — and compare getStats().hotKeyShedMessages',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2451,6 +2509,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkBarrierOverflowed(input),
     checkDedupDropped(input),
     checkBackpressureRejected(input),
+    checkHotKeyShed(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),
