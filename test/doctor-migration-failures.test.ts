@@ -152,7 +152,7 @@ test('total above zero with no per-topic rows still warns on the total', () => {
 test('the check sits after signature-failures in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 40);
+  assert.equal(names.length, 41);
   assert.equal(
     names.indexOf('migration-failures'),
     names.indexOf('signature-failures') + 1,

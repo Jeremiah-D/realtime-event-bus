@@ -8388,6 +8388,19 @@ Checks, in order:
   (`getDelayedCapacity()` and the per-topic/per-key capacity
   revisions), at `pendingDelayed` depth, and at whether
   refused schedules need re-publishing from elsewhere.
+- `mirror-conflicts` — mirrored writes discarded as stale by
+  per-key last-writer-wins arbitration (EB-131): the incoming
+  write's HLC did not beat the per-(topic, key) register, so
+  it never reached subscribers on this bus. Arbitration is
+  by design, but any count since start warns, since an
+  active-active pair with skewed clocks or racing writers
+  would otherwise keep discarding writes while the bus
+  reports healthy. Cumulative, with no threshold and never a
+  failure; the detail lists the worst topics first (truncated
+  to five) with topic names and counts only — never keys or
+  payloads. The suggestion points at clock skew between
+  buses, concurrent writes to the same key, and looped-back
+  writes arbitrating twice.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

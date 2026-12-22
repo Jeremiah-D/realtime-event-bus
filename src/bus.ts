@@ -82893,6 +82893,16 @@ export class EventBus {
         topicTotal: stats.topicDelayedCapacityRejected,
         keyTotal: stats.keyDelayedCapacityRejected,
       },
+      // EB-687: cumulative mirror-conflict total plus per-topic
+      // rows — topic names and counts only, keys and payloads
+      // never enter the snapshot.
+      mirrorConflicts: {
+        total: stats.mirrorConflicts,
+        byTopic: (stats.mirrorConflictsByTopic ?? []).map((row) => ({
+          topic: row.topic,
+          conflicts: row.conflicts,
+        })),
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

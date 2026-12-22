@@ -121,14 +121,14 @@ test('coexists with dedup-dropped without interference', () => {
 test('the check sits after dedup-dropped in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 40);
+  assert.equal(names.length, 41);
   assert.equal(
     names.indexOf('backpressure-rejected'),
     names.indexOf('dedup-dropped') + 1,
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('delayed-capacity-rejected') + 1,
+    names.indexOf('mirror-conflicts') + 1,
   );
 });
 

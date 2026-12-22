@@ -516,6 +516,21 @@ export interface DoctorInput {
     keyTotal: number;
   };
   /**
+   * Mirror write conflicts (EB-687), copied from
+   * `getStats().mirrorConflicts` / `.mirrorConflictsByTopic`:
+   * mirrored writes discarded as stale by per-key
+   * last-writer-wins arbitration (EB-131) because the incoming
+   * HLC did not beat the per-(topic, key) register. Live stats
+   * always carry them (zero when no mirror is registered or no
+   * write has lost arbitration), so absent means only an old
+   * snapshot. Topic names and counts only: never keys or
+   * payloads.
+   */
+  mirrorConflicts?: {
+    total: number;
+    byTopic: Array<{ topic: string; conflicts: number }>;
+  };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2459,6 +2474,62 @@ function checkDelayedCapacityRejected(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkMirrorConflicts(input: DoctorInput): HealthCheck {
+  // EB-687: a mirrored write discarded as stale by per-key
+  // last-writer-wins arbitration (EB-131: the incoming HLC did
+  // not beat the per-(topic, key) register) increments the
+  // cumulative counters (getStats().mirrorConflicts /
+  // .mirrorConflictsByTopic). Arbitration is by design, but no
+  // other check grades the loss: an active-active pair whose
+  // clocks skew or whose writers race the same key keeps
+  // discarding writes on this bus while exportBusHealth()
+  // reports healthy. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686:
+  // any total above zero warns and does not auto-clear, with no
+  // threshold, and it never fails: the bus itself is serving
+  // and convergence on the winning write is the designed
+  // outcome. Detail lists the worst topics first, truncated
+  // like checkLineageCycleRejections. Topic names and counts
+  // only — never keys or payloads. Read-only: HLC arbitration
+  // and loop-drop semantics are unchanged.
+  const mirrorConflicts = input.mirrorConflicts;
+  if (mirrorConflicts === undefined) {
+    return {
+      name: 'mirror-conflicts',
+      status: 'pass',
+      detail:
+        'no mirror conflicts: no counters in this snapshot (it predates EB-687; live stats always carry them, zero when no mirrored write has been discarded as stale)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = mirrorConflicts;
+  if (total === 0) {
+    return {
+      name: 'mirror-conflicts',
+      status: 'pass',
+      detail:
+        'no mirror conflicts: 0 mirrored writes discarded as stale by per-key last-writer-wins arbitration since start',
+      suggestion: 'none',
+    };
+  }
+  const byTopic = mirrorConflicts.byTopic
+    .filter((row) => row.conflicts > 0)
+    .sort((a, b) => b.conflicts - a.conflicts || a.topic.localeCompare(b.topic));
+  const shown = byTopic.slice(0, 5);
+  const parts = shown.map((row) => `topic "${row.topic}": ${row.conflicts} conflict(s)`);
+  const topicDetail =
+    parts.length === 0
+      ? ''
+      : `${byTopic.length > shown.length ? ` (showing ${shown.length} of ${byTopic.length} topic(s))` : ''}: ${parts.join('; ')}`;
+  return {
+    name: 'mirror-conflicts',
+    status: 'warn',
+    detail: `mirror conflicts since start: ${total} mirrored writes discarded as stale by per-key last-writer-wins arbitration (the incoming HLC did not beat the per-(topic, key) register) — those writes never reached subscribers on this bus and the counter does not auto-clear when mirroring converges${topicDetail}`,
+    suggestion:
+      'check the active-active writers behind the listed topics (clock skew between buses, concurrent writes to the same key, or looped-back writes arbitrating twice); the counter is cumulative and does not auto-clear — and compare getStats().mirrorConflicts and getStats().mirrorConflictsByTopic',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2641,6 +2712,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkHotKeyShed(input),
     checkMissedDeadline(input),
     checkDelayedCapacityRejected(input),
+    checkMirrorConflicts(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),
