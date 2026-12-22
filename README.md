@@ -8374,6 +8374,20 @@ Checks, in order:
   `getStats().missedDeadlineMessages` over time and at why EDF
   hand-offs are landing late (backlog, slow handlers, tight
   deadlines, delayed publishes eating the deadline).
+- `delayed-capacity-rejected` — `publishDelayed` schedules
+  refused because a pending-delayed capacity budget was full
+  (bus-wide EB-384, per-topic EB-385, per-key EB-389; a
+  refusal is attributed to the earliest exhausted gate):
+  those schedules were never admitted and will not deliver.
+  Any tier's count since start warns, since once capacity
+  frees up the refusals would otherwise leave no trace while
+  the bus reports healthy. Cumulative, with no threshold and
+  never a failure; the detail carries the three tier counts
+  only — never topic names, key names, or payloads. The
+  suggestion points at the budgets behind the refusals
+  (`getDelayedCapacity()` and the per-topic/per-key capacity
+  revisions), at `pendingDelayed` depth, and at whether
+  refused schedules need re-publishing from elsewhere.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

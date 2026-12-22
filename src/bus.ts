@@ -82885,6 +82885,14 @@ export class EventBus {
       // EB-685: cumulative missed-EDF-deadline total only — topic
       // names and payloads never enter the snapshot.
       missedDeadline: { total: stats.missedDeadlineMessages },
+      // EB-686: cumulative delayed-capacity rejection tiers only
+      // — topic names, key names, and payloads never enter the
+      // snapshot.
+      delayedCapacityRejected: {
+        total: stats.delayedCapacityRejected,
+        topicTotal: stats.topicDelayedCapacityRejected,
+        keyTotal: stats.keyDelayedCapacityRejected,
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

@@ -497,6 +497,25 @@ export interface DoctorInput {
    */
   missedDeadline?: { total: number };
   /**
+   * Delayed-capacity rejections (EB-686), copied from
+   * `getStats().delayedCapacityRejected` /
+   * `.topicDelayedCapacityRejected` /
+   * `.keyDelayedCapacityRejected`: `publishDelayed` schedules
+   * refused because a pending-delayed capacity budget was full
+   * (bus-wide EB-384, per-topic EB-385, per-key EB-389; a
+   * refusal is attributed to the earliest exhausted gate).
+   * Those schedules were never admitted and will not deliver.
+   * Grading looks at the three cumulative tiers. Live stats
+   * always carry them (zero when no budget ever refused a
+   * schedule), so absent means only an old snapshot. Counts
+   * only: never topic names, key names, or payloads.
+   */
+  delayedCapacityRejected?: {
+    total: number;
+    topicTotal: number;
+    keyTotal: number;
+  };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2391,6 +2410,55 @@ function checkMissedDeadline(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkDelayedCapacityRejected(input: DoctorInput): HealthCheck {
+  // EB-686: a `publishDelayed` schedule refused by a pending-
+  // delayed capacity budget (bus-wide EB-384, per-topic EB-385,
+  // per-key EB-389; attributed to the earliest exhausted gate)
+  // was never admitted and will not deliver, and each refusal
+  // increments one of the three cumulative counters
+  // (getStats().delayedCapacityRejected /
+  // .topicDelayedCapacityRejected /
+  // .keyDelayedCapacityRejected). The budgets are by design,
+  // but no other check grades the loss: once capacity frees up,
+  // exportBusHealth() reports healthy with no trace schedules
+  // were refused. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685:
+  // any tier above zero warns and does not auto-clear, with no
+  // threshold, and it never fails: the bus itself is serving
+  // and capacity refusal is the designed protection. Counts
+  // only — never topic names, key names, or payloads.
+  // Read-only: capacity budgets and refusal semantics are
+  // unchanged, and nothing auto-expands a budget.
+  const delayedCapacityRejected = input.delayedCapacityRejected;
+  if (delayedCapacityRejected === undefined) {
+    return {
+      name: 'delayed-capacity-rejected',
+      status: 'pass',
+      detail:
+        'no delayed-capacity rejections: no counters in this snapshot (it predates EB-686; live stats always carry them, zero when no delayed schedule has been refused by a capacity budget)',
+      suggestion: 'none',
+    };
+  }
+  const { total, topicTotal, keyTotal } = delayedCapacityRejected;
+  if (total === 0 && topicTotal === 0 && keyTotal === 0) {
+    return {
+      name: 'delayed-capacity-rejected',
+      status: 'pass',
+      detail:
+        'no delayed-capacity rejections: 0 delayed schedules refused by a capacity budget since start (bus-wide 0, per-topic 0, per-key 0)',
+      suggestion: 'none',
+    };
+  }
+  const refused = total + topicTotal + keyTotal;
+  return {
+    name: 'delayed-capacity-rejected',
+    status: 'warn',
+    detail: `delayed-capacity rejections since start: ${refused} delayed schedules refused by a capacity budget (bus-wide ${total}, per-topic ${topicTotal}, per-key ${keyTotal}) — those schedules were never admitted and will not deliver, and the counters do not auto-clear when capacity frees up`,
+    suggestion:
+      'check the delayed-capacity budgets behind the refusals (getDelayedCapacity() and the per-topic/per-key capacity revisions, pendingDelayed depth, and whether refused schedules need re-publishing from elsewhere); the counters are cumulative and do not auto-clear — and compare getStats().delayedCapacityRejected, getStats().topicDelayedCapacityRejected, and getStats().keyDelayedCapacityRejected',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2572,6 +2640,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkBackpressureRejected(input),
     checkHotKeyShed(input),
     checkMissedDeadline(input),
+    checkDelayedCapacityRejected(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

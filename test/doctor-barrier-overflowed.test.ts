@@ -120,14 +120,14 @@ test('coexists with dlq-expired without interference', () => {
 test('the check sits after causal-buffer-dropped in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 39);
+  assert.equal(names.length, 40);
   assert.equal(
     names.indexOf('barrier-overflowed'),
     names.indexOf('causal-buffer-dropped') + 1,
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('missed-deadline') + 1,
+    names.indexOf('delayed-capacity-rejected') + 1,
   );
 });
 
