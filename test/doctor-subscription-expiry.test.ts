@@ -144,12 +144,15 @@ test('coexists with publish-rate-limited without interference', () => {
 test('the check sits after publish-rate-limited in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 45);
+  assert.equal(names.length, 46);
   assert.equal(
     names.indexOf('subscription-expiry'),
     names.indexOf('publish-rate-limited') + 1,
   );
-  assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('subscription-expiry') + 1);
+  assert.equal(
+    names.indexOf('unregistered-topic-publishes'),
+    names.indexOf('subscription-expiry') + 1,
+  );
 });
 
 test('bus integration: real lease and idle expiries warn, match getStats, counts only, and do not auto-clear', async () => {

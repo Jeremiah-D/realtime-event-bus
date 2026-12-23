@@ -589,6 +589,26 @@ export interface DoctorInput {
    */
   subscriptionExpiry?: { leaseTotal: number; idleTotal: number };
   /**
+   * Publishes to topics with no live catalog registration
+   * (EB-692), copied from `getStats().unregisteredTopicPublishes`:
+   * the topic catalog (EB-77, `registerTopic`) is advisory — such
+   * publishes are never blocked and deliver normally to any
+   * matching subscriber — so this counter is the only trace of a
+   * typo'd topic name or a producer that forgot to register,
+   * whose intended consumers may never see the messages. Grading
+   * looks at the cumulative total plus `catalogTopics` (topics
+   * ever registered, tombstones included): a bus that never
+   * registered any topic is not using the advisory catalog, so
+   * its unregistered publishes are normal operation and pass
+   * with the count as evidence — only a catalog in use makes a
+   * miss a typo/forgot-to-register signal. It does not
+   * auto-clear when the topic is registered later. Live stats
+   * always carry the total (zero when every published topic was
+   * registered), so absent means only an old snapshot. Counts
+   * only: never topic names or payloads.
+   */
+  unregisteredTopicPublishes?: { total: number; catalogTopics: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2776,6 +2796,68 @@ function checkSubscriptionExpiry(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkUnregisteredTopicPublishes(input: DoctorInput): HealthCheck {
+  // EB-692: publishes to a topic with no live catalog
+  // registration (EB-77) are counted in the cumulative
+  // getStats().unregisteredTopicPublishes. The catalog is
+  // advisory — the publish is never blocked and delivers
+  // normally to any matching subscriber — so no check graded
+  // it: a producer publishing to a typo'd topic name, or one
+  // that forgot registerTopic, keeps flowing while its
+  // intended consumers see nothing and exportBusHealth()
+  // reports healthy. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691:
+  // any total above zero warns and does not auto-clear, with
+  // no threshold, and it never fails: the bus itself is
+  // serving and admission/delivery semantics are unchanged —
+  // the warning is that traffic may be misrouted by name. A
+  // zero total passes. One twist, like EB-648's explicit
+  // denials: a bus that never registered any topic is not
+  // using the advisory catalog at all, so every publish is
+  // "unregistered" by construction and grading it would
+  // degrade every catalog-less bus forever — that case passes
+  // with the count as evidence, and only a catalog in use
+  // (catalogTopics > 0, tombstones included) makes a miss
+  // warn. Counts only — never topic names or payloads.
+  // Read-only: the catalog and the onUnregisteredTopic hook
+  // are unchanged.
+  const unregisteredTopicPublishes = input.unregisteredTopicPublishes;
+  if (unregisteredTopicPublishes === undefined) {
+    return {
+      name: 'unregistered-topic-publishes',
+      status: 'pass',
+      detail:
+        'no unregistered-topic publishes: no counters in this snapshot (it predates EB-692; live stats always carry them, zero when every published topic had a live catalog registration)',
+      suggestion: 'none',
+    };
+  }
+  const { total, catalogTopics } = unregisteredTopicPublishes;
+  if (total === 0) {
+    return {
+      name: 'unregistered-topic-publishes',
+      status: 'pass',
+      detail:
+        'no unregistered-topic publishes: 0 publish(es) to a topic with no live catalog registration since start',
+      suggestion: 'none',
+    };
+  }
+  if (catalogTopics === 0) {
+    return {
+      name: 'unregistered-topic-publishes',
+      status: 'pass',
+      detail: `no unregistered-topic publishes graded: ${total} publish(es) to a topic with no live catalog registration since start, but no topic was ever registered — the advisory catalog is not in use on this bus, so unregistered publishes are normal operation, not a typo signal`,
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'unregistered-topic-publishes',
+    status: 'warn',
+    detail: `unregistered-topic publishes since start: ${total} publish(es) to a topic with no live catalog registration (catalog holds ${catalogTopics} registered topic(s)) — the catalog is advisory so those publishes were admitted and delivered normally to any matching subscriber, but a typo'd topic name or a producer that forgot to register means the intended consumers may never see them, and the counter does not auto-clear when the topic is registered later`,
+    suggestion:
+      'check producer topic names against the catalog and register intended topics via registerTopic (or fix the typo at the producer); the counter is cumulative and does not auto-clear — and compare getStats().unregisteredTopicPublishes',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2963,6 +3045,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkGlobalRateLimited(input),
     checkPublishRateLimited(input),
     checkSubscriptionExpiry(input),
+    checkUnregisteredTopicPublishes(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

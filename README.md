@@ -8459,6 +8459,25 @@ Checks, in order:
   or checking `idleActivity`, and at comparing
   `getStats().expiredLeases` and `getStats().idleExpired` over
   time.
+- `unregistered-topic-publishes` — publishes to a topic with no
+  live catalog registration (EB-77, `registerTopic`): the catalog
+  is advisory, so those publishes were admitted and delivered
+  normally to any matching subscriber, but a typo'd topic name or
+  a producer that forgot to register means the intended
+  consumers may never see them. Any count since start warns
+  when the catalog is in use (at least one topic ever
+  registered, tombstones included), since misrouted-by-name
+  traffic would otherwise leave no trace in health while the
+  bus reports healthy; a bus that never registered any topic is
+  not using the advisory catalog, so its unregistered publishes
+  pass as normal operation with the count as evidence.
+  Cumulative, with no threshold and never a failure; a zero
+  count passes, and the detail carries counts only — never
+  topic names or payloads.
+  The suggestion points at checking producer topic names against
+  the catalog, registering intended topics via `registerTopic`
+  (or fixing the typo at the producer), and comparing
+  `getStats().unregisteredTopicPublishes` over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

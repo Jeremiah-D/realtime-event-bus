@@ -82927,6 +82927,14 @@ export class EventBus {
         leaseTotal: stats.expiredLeases,
         idleTotal: stats.idleExpired,
       },
+      // EB-692: cumulative unregistered-topic publish total
+      // plus how many topics were ever registered (tombstones
+      // included) — counts only, topic names and payloads never
+      // enter the snapshot.
+      unregisteredTopicPublishes: {
+        total: stats.unregisteredTopicPublishes,
+        catalogTopics: this.topicCatalog({ includeDeregistered: true }).length,
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,
