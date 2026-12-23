@@ -645,6 +645,27 @@ export interface DoctorInput {
    */
   lateMessages?: { total: number };
   /**
+   * Dual-stream join arrivals that never produced a combined
+   * message (EB-695), copied from
+   * `getStats().totalStreamJoinLate` /
+   * `.totalStreamJoinEvicted`: a `joinTopics` join (EB-187)
+   * drops an arrival whose effective time is older than
+   * `now - windowMs` (its whole pairing window has already
+   * been swept, counted `joinLate`) and evicts the oldest
+   * buffered entry when a hot key fills its per-key buffer
+   * (`maxBufferedPerKey`, counted `joinEvicted`) before its
+   * peer arrives. Either way the combined messages are
+   * silently fewer than the two input streams imply — timing
+   * drift between the sides or a hot key outrunning its
+   * buffer — with no downstream failure to notice. Grading
+   * looks at the two cumulative totals only; it does not
+   * auto-clear when the sides resync. Live stats always carry
+   * both (zero when no join arrival was ever dropped or
+   * evicted), so absent means only an old snapshot. Counts
+   * only: never join ids, keys, topic names, or payloads.
+   */
+  streamJoinDropped?: { lateTotal: number; evictedTotal: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2992,6 +3013,59 @@ function checkLateMessages(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkStreamJoinDropped(input: DoctorInput): HealthCheck {
+  // EB-695: a dual-stream join (joinTopics, EB-187) correlates
+  // two topic patterns by key inside windowMs. Two arrival
+  // fates silently shrink the output: an arrival older than
+  // now - windowMs can never match (its whole window has been
+  // swept) and is dropped counted joinLate, and a hot key
+  // filling its per-key buffer (maxBufferedPerKey) evicts the
+  // oldest buffered entry counted joinEvicted before its peer
+  // arrives. The cumulative getStats().totalStreamJoinLate /
+  // .totalStreamJoinEvicted held both totals, but no check
+  // graded them: timing drift between the join sides or a hot
+  // key outrunning its buffer leaves combined messages fewer
+  // than the inputs imply while exportBusHealth() reports
+  // healthy. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691/692/693/694:
+  // either total above zero warns and does not auto-clear,
+  // with no threshold, and it never fails: the join behaved as
+  // configured — the warning is that its window or buffer no
+  // longer matches the two sides, and the detail says which
+  // lane(s) dropped. A 0/0 pair passes. Counts only — never
+  // join ids, keys, topic names, or payloads. Read-only: join
+  // window, eviction, and matching semantics are unchanged,
+  // and totalStreamJoinMatches is not graded.
+  const streamJoinDropped = input.streamJoinDropped;
+  if (streamJoinDropped === undefined) {
+    return {
+      name: 'stream-join-dropped',
+      status: 'pass',
+      detail:
+        'no stream-join drops: no counters in this snapshot (it predates EB-695; live stats always carry them, zero when no join arrival was ever dropped late or evicted from a per-key buffer)',
+      suggestion: 'none',
+    };
+  }
+  const { lateTotal, evictedTotal } = streamJoinDropped;
+  if (lateTotal === 0 && evictedTotal === 0) {
+    return {
+      name: 'stream-join-dropped',
+      status: 'pass',
+      detail:
+        'no stream-join drops: 0 arrival(s) dropped by a dual-stream join since start (late 0, evicted 0)',
+      suggestion: 'none',
+    };
+  }
+  const dropped = lateTotal + evictedTotal;
+  return {
+    name: 'stream-join-dropped',
+    status: 'warn',
+    detail: `stream-join drops since start: ${dropped} arrival(s) never produced a combined message (late ${lateTotal}, evicted ${evictedTotal}) — a late arrival lands after its whole join window has been swept and an evicted entry is pushed out of a full per-key buffer before its peer arrives, so combined messages are silently fewer than the two input streams imply, and the counters do not auto-clear when the sides resync`,
+    suggestion:
+      'check the two join sides for timing drift and widen windowMs if the late drops are unintended, and raise maxBufferedPerKey (or shed the hot key upstream) if the evicted drops are unintended; the counters are cumulative and do not auto-clear — and compare getStats().totalStreamJoinLate and getStats().totalStreamJoinEvicted',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -3182,6 +3256,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkUnregisteredTopicPublishes(input),
     checkAliasRetired(input),
     checkLateMessages(input),
+    checkStreamJoinDropped(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

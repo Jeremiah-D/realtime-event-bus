@@ -82946,6 +82946,13 @@ export class EventBus {
       lateMessages: {
         total: stats.lateMessages,
       },
+      // EB-695: cumulative stream-join late/evicted totals only
+      // — join ids, keys, topic names, and payloads never enter
+      // the snapshot.
+      streamJoinDropped: {
+        lateTotal: stats.totalStreamJoinLate,
+        evictedTotal: stats.totalStreamJoinEvicted,
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

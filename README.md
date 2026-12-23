@@ -8511,6 +8511,25 @@ Checks, in order:
   event-time assignment (or widening `allowedLatenessMs` if
   the lateness is expected), and comparing
   `getStats().lateMessages` over time.
+- `stream-join-dropped` — dual-stream join arrivals that
+  never produced a combined message: an arrival older than
+  `now - windowMs` is dropped late (its whole pairing window
+  already swept) and a hot key filling its per-key buffer
+  evicts the oldest buffered entry before its peer arrives
+  (`joinTopics`, EB-187). Either way the combined messages
+  are silently fewer than the two input streams imply —
+  timing drift between the sides or a hot key outrunning
+  `maxBufferedPerKey` — with no downstream failure to
+  notice. Any count in either lane since start warns,
+  cumulative, with no threshold and never a failure; a 0/0
+  pair passes, and the detail carries counts only — never
+  join ids, keys, topic names, or payloads. The suggestion
+  points at checking the two sides for timing drift and
+  widening `windowMs` for late drops, raising
+  `maxBufferedPerKey` (or shedding the hot key upstream) for
+  evicted drops, and comparing
+  `getStats().totalStreamJoinLate` and
+  `getStats().totalStreamJoinEvicted` over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck
