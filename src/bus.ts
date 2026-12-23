@@ -82920,6 +82920,13 @@ export class EventBus {
         publisherTotal: stats.publisherRateLimited,
         keyTotal: stats.keyRateLimited,
       },
+      // EB-691: cumulative lease / idle expiry totals only —
+      // subscriber identities and patterns never enter the
+      // snapshot.
+      subscriptionExpiry: {
+        leaseTotal: stats.expiredLeases,
+        idleTotal: stats.idleExpired,
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

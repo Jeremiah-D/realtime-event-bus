@@ -574,6 +574,21 @@ export interface DoctorInput {
    */
   publishRateLimited?: { publisherTotal: number; keyTotal: number };
   /**
+   * Subscription lease / idle expiry auto-unsubscribes (EB-691),
+   * copied from `getStats().expiredLeases` / `.idleExpired`:
+   * subscriptions the bus removed on its own because a lease
+   * (`leaseMs`, EB-69) ran out or an idle window (`maxIdleMs`,
+   * EB-72) elapsed with no qualifying activity. Those
+   * subscribers receive nothing further, exactly as if
+   * `unsubscribe()` had been called. Grading looks at the two
+   * cumulative totals only; it does not auto-clear when the
+   * subscriber re-subscribes. Live stats always carry both
+   * (zero when no lease or idle window ever expired), so absent
+   * means only an old snapshot. Counts only: never subscriber
+   * identities, patterns, or payloads.
+   */
+  subscriptionExpiry?: { leaseTotal: number; idleTotal: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2715,6 +2730,52 @@ function checkPublishRateLimited(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkSubscriptionExpiry(input: DoctorInput): HealthCheck {
+  // EB-691: a subscription lease (leaseMs, EB-69) and the idle
+  // reclamation window (maxIdleMs, EB-72) auto-unsubscribe the
+  // subscriber when they elapse, counted in the cumulative
+  // getStats().expiredLeases / .idleExpired. No check graded
+  // either: a subscriber that forgets to renew its lease, or
+  // goes quiet past its idle window, silently stops receiving
+  // while exportBusHealth() reports healthy. Same cumulative
+  // family as EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690:
+  // either total above zero warns and does not auto-clear, with
+  // no threshold, and it never fails: the bus itself is serving
+  // and the expiry is the configured lease/idle behaviour doing
+  // its job — the warning is that a subscriber disappeared, and
+  // the detail says which lane(s) expired. A 0/0 pair passes.
+  // Counts only — never subscriber identities or patterns.
+  // Read-only: lease/idle semantics and callbacks are unchanged.
+  const subscriptionExpiry = input.subscriptionExpiry;
+  if (subscriptionExpiry === undefined) {
+    return {
+      name: 'subscription-expiry',
+      status: 'pass',
+      detail:
+        'no subscription lease/idle expiries: no counters in this snapshot (it predates EB-691; live stats always carry them, zero when no subscription lease or idle window ever expired)',
+      suggestion: 'none',
+    };
+  }
+  const { leaseTotal, idleTotal } = subscriptionExpiry;
+  if (leaseTotal === 0 && idleTotal === 0) {
+    return {
+      name: 'subscription-expiry',
+      status: 'pass',
+      detail:
+        'no subscription lease/idle expiries: 0 subscription(s) auto-unsubscribed by lease or idle expiry since start (lease 0, idle 0)',
+      suggestion: 'none',
+    };
+  }
+  const expired = leaseTotal + idleTotal;
+  return {
+    name: 'subscription-expiry',
+    status: 'warn',
+    detail: `subscription lease/idle expiries since start: ${expired} subscription(s) auto-unsubscribed (lease ${leaseTotal}, idle ${idleTotal}) because a subscription lease ran out or an idle window elapsed — those subscribers receive nothing further, and the counters do not auto-clear when a subscriber re-subscribes`,
+    suggestion:
+      'check whether the expired subscribers meant to disappear: renew leases via renewLease before they run out, or widen maxIdleMs / check idleActivity if a quiet-but-live subscriber was reclaimed; the counters are cumulative and do not auto-clear — and compare getStats().expiredLeases and getStats().idleExpired',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2901,6 +2962,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkSchemaDrift(input),
     checkGlobalRateLimited(input),
     checkPublishRateLimited(input),
+    checkSubscriptionExpiry(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

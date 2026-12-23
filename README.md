@@ -8443,6 +8443,22 @@ Checks, in order:
   retuning via `setPublisherRateLimit`/`setKeyRateLimit` and
   at comparing `getStats().publisherRateLimited` and
   `getStats().keyRateLimited` over time.
+- `subscription-expiry` — subscriptions auto-unsubscribed because
+  a subscription lease (`leaseMs`, EB-69) ran out or an idle
+  window (`maxIdleMs`, EB-72) elapsed with no qualifying
+  activity: those subscribers receive nothing further, exactly
+  as if `unsubscribe()` had been called. The expiry is the
+  configured lease/idle behaviour working as set, but either
+  count since start warns, since a subscriber that forgets to
+  renew its lease — or goes quiet past its idle window — would
+  otherwise silently disappear while the bus reports healthy.
+  Cumulative, with no threshold and never a failure; a 0/0 pair
+  passes, and the detail carries the two lane counts only —
+  never subscriber identities or patterns. The suggestion
+  points at renewing via `renewLease`, at widening `maxIdleMs`
+  or checking `idleActivity`, and at comparing
+  `getStats().expiredLeases` and `getStats().idleExpired` over
+  time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck
