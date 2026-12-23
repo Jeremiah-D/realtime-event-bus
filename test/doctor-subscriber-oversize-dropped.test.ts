@@ -146,7 +146,7 @@ test('a single drop already warns (no threshold, never fail)', () => {
 test('the check sits after sequence-gaps in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 42);
+  assert.equal(names.length, 43);
   assert.equal(
     names.indexOf('subscriber-oversize-dropped'),
     names.indexOf('sequence-gaps') + 1,
@@ -161,7 +161,7 @@ test('the check sits after sequence-gaps in the fixed order', () => {
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('schema-drift') + 1,
+    names.indexOf('global-rate-limited') + 1,
   );
 });
 

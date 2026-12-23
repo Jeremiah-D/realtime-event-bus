@@ -546,6 +546,20 @@ export interface DoctorInput {
    */
   schemaDrifts?: { total: number };
   /**
+   * Global publish rate-limit shed (EB-689), copied from
+   * `getStats().globalRateLimitedMessages` /
+   * `.globalPublishRateLimit`: publishes shed at admission
+   * because the bus-wide token bucket (EB-180) was exhausted.
+   * Those publishes were never admitted and will not deliver.
+   * `configured` distinguishes a bus with no limit (total is
+   * always zero) from a configured limit that has shed nothing.
+   * Grading looks at the cumulative total only; it does not
+   * auto-clear when the bucket refills. Live stats always carry
+   * both (zero / null when unconfigured), so absent means only
+   * an old snapshot. Counts only: never topic names or payloads.
+   */
+  globalRateLimited?: { total: number; configured: boolean };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2590,6 +2604,53 @@ function checkSchemaDrift(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkGlobalRateLimited(input: DoctorInput): HealthCheck {
+  // EB-689: the bus-wide global publish rate limit (EB-180,
+  // live-tunable via setGlobalPublishRateLimit) sheds publishes
+  // at admission when its token bucket is exhausted, counted in
+  // the cumulative getStats().globalRateLimitedMessages. No
+  // other check grades it: a limit set below offered load keeps
+  // shedding publishes that will never deliver while
+  // exportBusHealth() reports healthy. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688:
+  // any total above zero warns and does not auto-clear, with no
+  // threshold, and it never fails: the bus itself is serving
+  // and the shed is the configured limit doing its job — the
+  // warning is that it is biting. A zero total passes, with the
+  // detail distinguishing no limit configured (total always
+  // zero) from a configured limit with zero shed. Counts only —
+  // never topic names or payloads. Read-only: the limiter and
+  // admission semantics are unchanged.
+  const globalRateLimited = input.globalRateLimited;
+  if (globalRateLimited === undefined) {
+    return {
+      name: 'global-rate-limited',
+      status: 'pass',
+      detail:
+        'no global rate-limited publishes: no counters in this snapshot (it predates EB-689; live stats always carry them, zero when no global publish rate limit is configured or none ever shed)',
+      suggestion: 'none',
+    };
+  }
+  const { total, configured } = globalRateLimited;
+  if (total === 0) {
+    return {
+      name: 'global-rate-limited',
+      status: 'pass',
+      detail: configured
+        ? 'no global rate-limited publishes: 0 publish(es) shed by the global publish rate limit since start (global publish rate limit configured, zero shed)'
+        : 'no global rate-limited publishes: 0 publish(es) shed by the global publish rate limit since start (no global publish rate limit configured)',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'global-rate-limited',
+    status: 'warn',
+    detail: `global rate-limited publishes since start: ${total} publish(es) shed at admission because the global publish rate limit token bucket was exhausted — those publishes were never admitted and will not deliver, and the counter does not auto-clear when the bucket refills`,
+    suggestion:
+      'check whether the global publish rate limit still matches offered load and raise it via setGlobalPublishRateLimit if the shed is unintended (or shed load upstream); the counter is cumulative and does not auto-clear — and compare getStats().globalRateLimitedMessages',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2774,6 +2835,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkDelayedCapacityRejected(input),
     checkMirrorConflicts(input),
     checkSchemaDrift(input),
+    checkGlobalRateLimited(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

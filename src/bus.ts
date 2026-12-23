@@ -82906,6 +82906,13 @@ export class EventBus {
       // EB-688: cumulative payload schema-drift total only —
       // topic names and payloads never enter the snapshot.
       schemaDrifts: { total: stats.schemaDrifts },
+      // EB-689: cumulative global rate-limit shed total plus
+      // whether a limit is configured — topic names and
+      // payloads never enter the snapshot.
+      globalRateLimited: {
+        total: stats.globalRateLimitedMessages,
+        configured: stats.globalPublishRateLimit !== null,
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

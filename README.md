@@ -8413,6 +8413,19 @@ Checks, in order:
   producers behind the watched topics, at re-promoting the
   fingerprint baseline once a new shape is intended, and at
   comparing `getStats().schemaDrifts` over time.
+- `global-rate-limited` — publishes shed at admission because
+  the bus-wide global publish rate limit token bucket (EB-180)
+  was exhausted: those publishes were never admitted and will
+  not deliver. The limit shedding is it working as configured,
+  but any count since start warns, since a limit set below
+  offered load would otherwise keep refusing publishes while
+  the bus reports healthy. Cumulative, with no threshold and
+  never a failure; a zero count passes, distinguishing no
+  limit configured from a configured limit with zero shed, and
+  the detail carries the count only — never topic names or
+  payloads. The suggestion points at retuning via
+  `setGlobalPublishRateLimit` and at comparing
+  `getStats().globalRateLimitedMessages` over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck
