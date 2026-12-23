@@ -120,14 +120,14 @@ test('coexists with barrier-overflowed without interference', () => {
 test('the check sits after barrier-overflowed in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 43);
+  assert.equal(names.length, 44);
   assert.equal(
     names.indexOf('dedup-dropped'),
     names.indexOf('barrier-overflowed') + 1,
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('global-rate-limited') + 1,
+    names.indexOf('publish-rate-limited') + 1,
   );
 });
 

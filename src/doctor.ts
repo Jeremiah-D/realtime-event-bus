@@ -560,6 +560,20 @@ export interface DoctorInput {
    */
   globalRateLimited?: { total: number; configured: boolean };
   /**
+   * Per-publisher / per-key publish rate-limit shed (EB-690),
+   * copied from `getStats().publisherRateLimited` /
+   * `.keyRateLimited`: publishes shed at admission because a
+   * per-publisher token bucket (`setPublisherRateLimit`) or a
+   * per-(topic, key) token bucket (`setKeyRateLimit`, EB-234)
+   * was exhausted. Those publishes were never admitted and will
+   * not deliver. Grading looks at the two cumulative totals
+   * only; it does not auto-clear when the buckets refill. Live
+   * stats always carry both (zero when no rule ever shed), so
+   * absent means only an old snapshot. Counts only: never
+   * publisher identities, key names, topic names, or payloads.
+   */
+  publishRateLimited?: { publisherTotal: number; keyTotal: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2651,6 +2665,56 @@ function checkGlobalRateLimited(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkPublishRateLimited(input: DoctorInput): HealthCheck {
+  // EB-690: the per-publisher publish rate limit
+  // (setPublisherRateLimit) and the per-(topic, key) publish
+  // rate limit (setKeyRateLimit, EB-234) shed publishes at
+  // admission when their token buckets are exhausted, counted
+  // in the cumulative getStats().publisherRateLimited /
+  // .keyRateLimited. The bus-wide lane is graded separately by
+  // EB-689, but no check graded these two: a single noisy
+  // publisher or hot key set below its offered load keeps
+  // shedding publishes that will never deliver while
+  // exportBusHealth() reports healthy. Same cumulative family
+  // as EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689:
+  // either total above zero warns and does not auto-clear, with
+  // no threshold, and it never fails: the bus itself is serving
+  // and the shed is the configured limit doing its job — the
+  // warning is that it is biting, and the detail says which
+  // lane(s) shed. A 0/0 pair passes. Counts only — never
+  // publisher identities, key names, topic names, or payloads.
+  // Read-only: the limiters and admission semantics are
+  // unchanged.
+  const publishRateLimited = input.publishRateLimited;
+  if (publishRateLimited === undefined) {
+    return {
+      name: 'publish-rate-limited',
+      status: 'pass',
+      detail:
+        'no per-publisher/per-key rate-limited publishes: no counters in this snapshot (it predates EB-690; live stats always carry them, zero when no per-publisher or per-key publish rate limit ever shed)',
+      suggestion: 'none',
+    };
+  }
+  const { publisherTotal, keyTotal } = publishRateLimited;
+  if (publisherTotal === 0 && keyTotal === 0) {
+    return {
+      name: 'publish-rate-limited',
+      status: 'pass',
+      detail:
+        'no per-publisher/per-key rate-limited publishes: 0 publish(es) shed by a per-publisher or per-key publish rate limit since start (per-publisher 0, per-key 0)',
+      suggestion: 'none',
+    };
+  }
+  const shed = publisherTotal + keyTotal;
+  return {
+    name: 'publish-rate-limited',
+    status: 'warn',
+    detail: `per-publisher/per-key rate-limited publishes since start: ${shed} publish(es) shed at admission (per-publisher ${publisherTotal}, per-key ${keyTotal}) because a per-publisher or per-key publish rate limit token bucket was exhausted — those publishes were never admitted and will not deliver, and the counters do not auto-clear when the buckets refill`,
+    suggestion:
+      'check whether the per-publisher and per-key publish rate limits still match offered load and raise them via setPublisherRateLimit/setKeyRateLimit if the shed is unintended (or shed load upstream); the counters are cumulative and do not auto-clear — and compare getStats().publisherRateLimited and getStats().keyRateLimited',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -2836,6 +2900,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkMirrorConflicts(input),
     checkSchemaDrift(input),
     checkGlobalRateLimited(input),
+    checkPublishRateLimited(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

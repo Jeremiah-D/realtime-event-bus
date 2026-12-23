@@ -143,9 +143,9 @@ test('coexists with schema-drift without interference', () => {
 test('the check sits after schema-drift in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 43);
+  assert.equal(names.length, 44);
   assert.equal(names.indexOf('global-rate-limited'), names.indexOf('schema-drift') + 1);
-  assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('global-rate-limited') + 1);
+  assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('publish-rate-limited') + 1);
 });
 
 test('bus integration: a real shed warns, matches getStats, count only, and does not auto-clear', async () => {

@@ -82913,6 +82913,13 @@ export class EventBus {
         total: stats.globalRateLimitedMessages,
         configured: stats.globalPublishRateLimit !== null,
       },
+      // EB-690: cumulative per-publisher / per-key rate-limit
+      // shed totals only — publisher identities, key names,
+      // topic names, and payloads never enter the snapshot.
+      publishRateLimited: {
+        publisherTotal: stats.publisherRateLimited,
+        keyTotal: stats.keyRateLimited,
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

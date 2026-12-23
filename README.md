@@ -8426,6 +8426,23 @@ Checks, in order:
   payloads. The suggestion points at retuning via
   `setGlobalPublishRateLimit` and at comparing
   `getStats().globalRateLimitedMessages` over time.
+- `publish-rate-limited` — publishes shed at admission because
+  a per-publisher publish rate limit token bucket
+  (`setPublisherRateLimit`) or a per-(topic, key) publish rate
+  limit token bucket (`setKeyRateLimit`, EB-234) was
+  exhausted: those publishes were never admitted and will not
+  deliver. The limits shedding is them working as configured,
+  but either count since start warns, since a single noisy
+  publisher or hot key limited below its offered load would
+  otherwise keep refusing publishes while the bus reports
+  healthy (the bus-wide lane is graded separately by
+  `global-rate-limited`). Cumulative, with no threshold and
+  never a failure; a 0/0 pair passes, and the detail carries
+  the two lane counts only — never publisher identities, key
+  names, topic names, or payloads. The suggestion points at
+  retuning via `setPublisherRateLimit`/`setKeyRateLimit` and
+  at comparing `getStats().publisherRateLimited` and
+  `getStats().keyRateLimited` over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck
