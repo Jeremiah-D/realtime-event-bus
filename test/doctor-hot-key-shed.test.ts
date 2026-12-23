@@ -120,7 +120,7 @@ test('coexists with backpressure-rejected without interference', () => {
 test('the check sits after backpressure-rejected in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 47);
+  assert.equal(names.length, 48);
   assert.equal(
     names.indexOf('hot-key-shed'),
     names.indexOf('backpressure-rejected') + 1,

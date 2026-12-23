@@ -627,6 +627,24 @@ export interface DoctorInput {
    */
   aliasRetired?: { total: number };
   /**
+   * Messages admitted with a business event time older than
+   * their topic's event-time watermark (EB-694), copied from
+   * `getStats().lateMessages`: the watermark trails the peak
+   * event time by `allowedLatenessMs` (EB-59), so a message
+   * strictly below it arrived after its window had already
+   * closed — upstream clock drift, a stale producer, or a
+   * replay feeding old events into live aggregates. Late
+   * messages are still delivered normally; this counter (and
+   * the per-message `onLate` hook) is the only trace, so an
+   * unwired hook leaves the pollution silent. Grading looks
+   * at the cumulative total: any count warns and does not
+   * auto-clear when producers resync. Live stats always carry
+   * the total (zero when no message ever arrived late), so
+   * absent means only an old snapshot. Counts only: never
+   * topic names, event times, or payloads.
+   */
+  lateMessages?: { total: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2926,6 +2944,54 @@ function checkAliasRetired(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkLateMessages(input: DoctorInput): HealthCheck {
+  // EB-694: messages admitted with an event time older than
+  // their topic's watermark (peak event time minus
+  // allowedLatenessMs, EB-59) are counted in the cumulative
+  // getStats().lateMessages and still delivered normally.
+  // That delivery is the trap: nothing downstream fails, yet
+  // window aggregates already closed over newer event times
+  // silently absorb stale data when an upstream clock drifts
+  // or a replay feeds old events into a live topic, and the
+  // per-message onLate hook is silent if nobody wired it.
+  // Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691/692/693:
+  // any total above zero warns and does not auto-clear, with
+  // no threshold, and it never fails: the bus delivered the
+  // messages as configured — the warning is that producer
+  // event times no longer agree with the watermark. A zero
+  // total passes. Counts only — never topic names, event
+  // times, or payloads. Read-only: watermark advance and
+  // late-delivery semantics are unchanged.
+  const lateMessages = input.lateMessages;
+  if (lateMessages === undefined) {
+    return {
+      name: 'late-messages',
+      status: 'pass',
+      detail:
+        'no late messages: no counters in this snapshot (it predates EB-694; live stats always carry them, zero when no message ever arrived behind its topic watermark)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = lateMessages;
+  if (total === 0) {
+    return {
+      name: 'late-messages',
+      status: 'pass',
+      detail:
+        'no late messages: 0 message(s) admitted behind their topic event-time watermark since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'late-messages',
+    status: 'warn',
+    detail: `late messages since start: ${total} message(s) admitted with an event time older than their topic watermark (peak event time minus allowedLatenessMs) — late messages are still delivered normally, so nothing downstream failed, but window aggregates that already closed over newer event times may have absorbed stale data, and the counter does not auto-clear when producers resync`,
+    suggestion:
+      'check producer clocks and event-time assignment for drift or replayed old events (or widen allowedLatenessMs if the lateness is expected); the counter is cumulative and does not auto-clear — and compare getStats().lateMessages',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -3115,6 +3181,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkSubscriptionExpiry(input),
     checkUnregisteredTopicPublishes(input),
     checkAliasRetired(input),
+    checkLateMessages(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

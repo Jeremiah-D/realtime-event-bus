@@ -82940,6 +82940,12 @@ export class EventBus {
       aliasRetired: {
         total: stats.aliasRetiredMessages,
       },
+      // EB-694: cumulative late-message total only — topic
+      // names, event times, and payloads never enter the
+      // snapshot.
+      lateMessages: {
+        total: stats.lateMessages,
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

@@ -8494,6 +8494,23 @@ Checks, in order:
   switched to the new topic (or extending/re-registering the
   alias via `setTopicAlias` if the migration is still open),
   and comparing `getStats().aliasRetiredMessages` over time.
+- `late-messages` — messages admitted with a business event
+  time older than their topic's event-time watermark (peak
+  event time minus `allowedLatenessMs`, EB-59): late messages
+  are still delivered normally, so nothing downstream fails,
+  yet window aggregates that already closed over newer event
+  times may silently absorb stale data when an upstream clock
+  drifts or a replay feeds old events into a live topic. Any
+  count since start warns, since that pollution would
+  otherwise leave no trace in health while the bus reports
+  healthy (the per-message `onLate` hook is silent if nobody
+  wired it). Cumulative, with no threshold and never a
+  failure; a zero count passes, and the detail carries counts
+  only — never topic names, event times, or payloads.
+  The suggestion points at checking producer clocks and
+  event-time assignment (or widening `allowedLatenessMs` if
+  the lateness is expected), and comparing
+  `getStats().lateMessages` over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

@@ -156,9 +156,9 @@ test('coexists with delayed-capacity-rejected without interference', () => {
 test('the check sits after delayed-capacity-rejected in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 47);
+  assert.equal(names.length, 48);
   assert.equal(names.indexOf('mirror-conflicts'), names.indexOf('delayed-capacity-rejected') + 1);
-  assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('publish-rate-limited') + 4);
+  assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('publish-rate-limited') + 5);
 });
 
 test('bus integration: real active-active conflicts warn, match getStats, topic and counts only, and do not auto-clear', async () => {
