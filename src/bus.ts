@@ -82935,6 +82935,11 @@ export class EventBus {
         total: stats.unregisteredTopicPublishes,
         catalogTopics: this.topicCatalog({ includeDeregistered: true }).length,
       },
+      // EB-693: cumulative alias-retired rejection total only —
+      // topic names and payloads never enter the snapshot.
+      aliasRetired: {
+        total: stats.aliasRetiredMessages,
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

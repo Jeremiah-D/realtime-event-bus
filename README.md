@@ -8478,6 +8478,22 @@ Checks, in order:
   the catalog, registering intended topics via `registerTopic`
   (or fixing the typo at the producer), and comparing
   `getStats().unregisteredTopicPublishes` over time.
+- `alias-retired-publishes` — publishes rejected because the
+  target topic's migration alias expired (`setTopicAlias` TTL
+  lapsed) and the old topic is read-only: each was refused
+  before admission with zero side effects (no sequence number
+  consumed, nothing in the durable log, no rate-limit budget
+  burned), so delivery shows no gap while a producer still
+  writing to the old topic after the migration window closed
+  loses those messages outright. Any count since start warns,
+  since that silent loss would otherwise leave no trace in
+  health while the bus reports healthy. Cumulative, with no
+  threshold and never a failure; a zero count passes, and the
+  detail carries counts only — never topic names or payloads.
+  The suggestion points at checking whether producers have
+  switched to the new topic (or extending/re-registering the
+  alias via `setTopicAlias` if the migration is still open),
+  and comparing `getStats().aliasRetiredMessages` over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

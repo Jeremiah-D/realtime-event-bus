@@ -609,6 +609,24 @@ export interface DoctorInput {
    */
   unregisteredTopicPublishes?: { total: number; catalogTopics: number };
   /**
+   * Publishes rejected because the target topic's migration
+   * alias expired (EB-693), copied from
+   * `getStats().aliasRetiredMessages`: after the `setTopicAlias`
+   * migration window closes the old topic is read-only, so a
+   * publish naming it is refused before admission — no sequence
+   * number consumed, nothing in the durable log, no rate-limit
+   * budget burned — and surfaced on `onAdmissionRejected` with
+   * reason `'alias-retired'`. Grading looks at the cumulative
+   * total: any count means a producer was still writing to the
+   * old topic after the window closed and lost those messages
+   * outright. It does not auto-clear when the producer switches
+   * to the new topic. Live stats always carry the total (zero
+   * when no publish hit a retired alias), so absent means only
+   * an old snapshot. Counts only: never topic names or
+   * payloads.
+   */
+  aliasRetired?: { total: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -2858,6 +2876,56 @@ function checkUnregisteredTopicPublishes(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkAliasRetired(input: DoctorInput): HealthCheck {
+  // EB-693: publishes to a topic whose migration alias expired
+  // (setTopicAlias TTL lapsed) are rejected before admission and
+  // counted in the cumulative getStats().aliasRetiredMessages.
+  // The rejection has zero side effects — no sequence number,
+  // no durable-log entry, no rate-limit budget — so nothing in
+  // the delivery path shows a gap: a producer that never
+  // switched to the new topic keeps losing every message while
+  // exportBusHealth() reports healthy, and the per-rejection
+  // onAdmissionRejected hook is silent if nobody wired it.
+  // checkTopicAliases only re-verifies the alias table is
+  // acyclic; it never graded the rejection counter. Same
+  // cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691/692:
+  // any total above zero warns and does not auto-clear, with
+  // no threshold, and it never fails: the bus itself is
+  // serving and the read-only old topic is the configured
+  // migration end-state — the warning is that a producer is
+  // still writing to it. A zero total passes. Counts only —
+  // never topic names or payloads. Read-only: alias expiry and
+  // rejection semantics are unchanged.
+  const aliasRetired = input.aliasRetired;
+  if (aliasRetired === undefined) {
+    return {
+      name: 'alias-retired-publishes',
+      status: 'pass',
+      detail:
+        'no alias-retired publishes: no counters in this snapshot (it predates EB-693; live stats always carry them, zero when no publish hit a retired migration alias)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = aliasRetired;
+  if (total === 0) {
+    return {
+      name: 'alias-retired-publishes',
+      status: 'pass',
+      detail:
+        'no alias-retired publishes: 0 publish(es) rejected for a retired migration alias since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'alias-retired-publishes',
+    status: 'warn',
+    detail: `alias-retired publishes since start: ${total} publish(es) rejected because the target topic's migration alias expired and the old topic is read-only — each was refused before admission (no sequence number consumed, nothing in the durable log, no rate-limit budget burned), so a producer still writing to the old topic after the migration window closed is losing those messages outright, and the counter does not auto-clear when the producer switches`,
+    suggestion:
+      'check whether producers have switched from the old topic to the new topic (or extend/re-register the alias via setTopicAlias if the migration is still open); the counter is cumulative and does not auto-clear — and compare getStats().aliasRetiredMessages',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -3046,6 +3114,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkPublishRateLimited(input),
     checkSubscriptionExpiry(input),
     checkUnregisteredTopicPublishes(input),
+    checkAliasRetired(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),
