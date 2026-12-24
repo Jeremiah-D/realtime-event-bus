@@ -8581,6 +8581,22 @@ Checks, in order:
   here. The suggestion points at producer Lamport-clock
   monotonicity and duplicate or late replays, and comparing
   `getStats().causalBuffer.regressedMessages` over time.
+- `barrier-dropped` — barrier cut-markers dropped as
+  out-of-order: a marker whose epoch is at or below the
+  highest epoch a barrier subscriber has already seen is
+  discarded and never arms, so the cross-topic consistency
+  cut it carried is silently given up. The dropped marker is
+  not a lost data message — data keeps flowing, only that cut
+  is gone — and once the coordinator's epochs recover no live
+  signal remains. Any total since start warns, cumulative,
+  with no threshold and never a failure; a zero total passes,
+  and the detail carries the count only — never epochs, topic
+  names, subscriber ids, or payloads. Barrier hold overflows
+  (`barrier-overflowed`) are a different surface, not graded
+  here. The suggestion points at the barrier publisher's
+  epoch monotonicity and the subscription audit log's
+  `barrier_dropped` entries, and comparing
+  `getStats().barrier.droppedBarriers` over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

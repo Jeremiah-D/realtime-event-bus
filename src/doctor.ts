@@ -440,8 +440,9 @@ export interface DoctorInput {
    * invented here. Live stats always carry the total (zero when
    * no subscriber opted into barrier delivery or nothing has
    * overflowed), so absent means only an old snapshot. Count only:
-   * never payloads. `droppedBarriers` and `heldMessages` are not
-   * graded here (separate cases).
+   * never payloads. `droppedBarriers` is graded separately by
+   * `barrier-dropped` (EB-699); `heldMessages` is not graded
+   * here (a separate case).
    */
   barrierOverflowed?: { total: number };
   /**
@@ -731,6 +732,28 @@ export interface DoctorInput {
    * and are not graded here.
    */
   causalRegressedMessages?: { total: number };
+  /**
+   * Out-of-order barrier cut-markers dropped (EB-699), copied
+   * from `getStats().barrier.droppedBarriers`: barrier control
+   * messages discarded because their epoch was at or below the
+   * highest epoch the subscriber had already seen — the
+   * coordinator's epoch went backwards, or a cut-marker arrived
+   * out of order, so the cross-topic consistency cut it carried
+   * never armed. The dropped marker is not a lost data message:
+   * data keeps flowing, only that cut is silently given up.
+   * Grading looks at the cumulative total only; it does not
+   * auto-clear when the coordinator's epochs recover. No
+   * per-subscriber rows exist for this counter, so none are
+   * invented here. Live stats always carry the total (zero
+   * when no subscriber opted into barrier delivery or nothing
+   * has dropped), so absent means only an old snapshot. Count
+   * only: never epochs, topic names, subscriber ids, or
+   * payloads. Barrier hold overflows (`barrier-overflowed`,
+   * EB-681) are a different surface and are not graded here;
+   * `heldMessages`/`publishedBarriers`/`releasedMessages` are
+   * not graded either.
+   */
+  barrierDropped?: { total: number };
   /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
@@ -2408,8 +2431,8 @@ function checkBarrierOverflowed(input: DoctorInput): HealthCheck {
   // no message was lost, only the cut. No per-subscriber rows
   // exist for this counter, so the detail carries the count only —
   // never payloads. Read-only: barrier semantics and the hold
-  // bound are unchanged; droppedBarriers and heldMessages are not
-  // graded here (separate cases).
+  // bound are unchanged; droppedBarriers is graded separately
+  // by EB-699, and heldMessages is not graded here.
   const barrierOverflowed = input.barrierOverflowed;
   if (barrierOverflowed === undefined) {
     return {
@@ -3295,6 +3318,59 @@ function checkCausalRegressedMessages(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkBarrierDropped(input: DoctorInput): HealthCheck {
+  // EB-699: a barrier subscriber's gate discards a cut-marker
+  // whose epoch is at or below the highest epoch already seen
+  // (epoch monotonicity), counting it in the cumulative
+  // getStats().barrier.droppedBarriers and auditing it as
+  // barrier_dropped, but no check graded it: a coordinator
+  // whose epoch goes backwards, or a cut-marker arriving out of
+  // order, silently loses the cross-topic consistency cut it
+  // carried while exportBusHealth() still reports healthy.
+  // Distinct from barrier-overflowed (EB-681, an armed hold
+  // abandoned fail-open): here the marker never arms at all.
+  // The dropped cut-marker is not a lost data message — data
+  // keeps flowing, only that cut was given up. Same cumulative
+  // family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691/692/693/694/695/696/697/698:
+  // a total above zero warns and does not auto-clear, with no
+  // threshold, and it never fails: the gate behaved as
+  // designed — the warning is that a cut was silently dropped.
+  // No per-subscriber rows exist for this counter, so the
+  // detail carries the count only — never epochs, topic names,
+  // subscriber ids, or payloads. Read-only: epoch monotonicity
+  // and drop semantics are unchanged, and
+  // heldMessages/publishedBarriers/releasedMessages are not
+  // graded.
+  const barrierDropped = input.barrierDropped;
+  if (barrierDropped === undefined) {
+    return {
+      name: 'barrier-dropped',
+      status: 'pass',
+      detail:
+        'no dropped barrier cut-markers: no counters in this snapshot (it predates EB-699; live stats always carry them, zero when no out-of-order barrier cut-marker has been dropped)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = barrierDropped;
+  if (total === 0) {
+    return {
+      name: 'barrier-dropped',
+      status: 'pass',
+      detail:
+        'no dropped barrier cut-markers: 0 barrier cut-marker(s) dropped as out-of-order (epoch at or below the highest seen) since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'barrier-dropped',
+    status: 'warn',
+    detail: `dropped barrier cut-markers since start: ${total} barrier cut-marker(s) dropped as out-of-order (epoch at or below the highest seen) — the cut-markers were discarded and never armed, so the cross-topic consistency cut they carried was silently given up; no data message was lost, and the counter does not auto-clear`,
+    suggestion:
+      'check the barrier publisher for epoch monotonicity (a coordinator restart or replay can re-emit old epochs) and inspect the subscription audit log barrier_dropped entries for the dropped epochs; the counter is cumulative and does not auto-clear — and compare getStats().barrier.droppedBarriers',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -3489,6 +3565,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkSubscriberQueueDropped(input),
     checkTtlExpiredMessages(input),
     checkCausalRegressedMessages(input),
+    checkBarrierDropped(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

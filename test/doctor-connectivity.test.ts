@@ -189,7 +189,7 @@ test('healthy bridge with past consecutive failures still passes (live state onl
 test('the check sits after delivery-window-overlong in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 52);
+  assert.equal(names.length, 53);
   assert.equal(
     names.indexOf('cluster-bridge-connectivity'),
     names.indexOf('delivery-window-overlong') + 1,

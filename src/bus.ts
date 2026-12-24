@@ -82976,6 +82976,11 @@ export class EventBus {
       // source names, subscriber ids, and payloads never enter
       // the snapshot.
       causalRegressedMessages: { total: stats.causalBuffer.regressedMessages },
+      // EB-699: cumulative out-of-order barrier cut-marker drop
+      // total only — no per-subscriber rows exist for this
+      // counter, and epochs, topic names, subscriber ids, and
+      // payloads never enter the snapshot.
+      barrierDropped: { total: stats.barrier.droppedBarriers },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

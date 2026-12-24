@@ -12,7 +12,8 @@
  * (EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680):
  * any total above zero warns, never auto-clears, no threshold,
  * never fails. Read-only: barrier semantics and the hold bound are
- * unchanged; `droppedBarriers`/`heldMessages` are not graded here.
+ * unchanged; `droppedBarriers` is graded separately by
+ * `barrier-dropped` (EB-699), `heldMessages` is not graded here.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -120,14 +121,14 @@ test('coexists with dlq-expired without interference', () => {
 test('the check sits after causal-buffer-dropped in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 52);
+  assert.equal(names.length, 53);
   assert.equal(
     names.indexOf('barrier-overflowed'),
     names.indexOf('causal-buffer-dropped') + 1,
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('publish-rate-limited') + 9,
+    names.indexOf('publish-rate-limited') + 10,
   );
 });
 
