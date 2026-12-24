@@ -8566,6 +8566,21 @@ Checks, in order:
   `subscriberTtlMs` (or speeding up the slow consumer), and
   comparing `getStats().expiredMessages` and the per-topic
   `expiredMessages` rows over time.
+- `causal-regressed-messages` — messages delivered immediately
+  because their causal clock was below the source expectation:
+  a duplicate, or a late arrival from before the subscriber's
+  horizon, bypasses the happens-before wait without moving the
+  expectation backwards. The message is delivered, not lost —
+  only the ordering guarantee was given up for it — and once
+  producers fix their clocks no live signal remains. Any total
+  since start warns, cumulative, with no threshold and never a
+  failure; a zero total passes, and the detail carries the
+  count only — never source names, subscriber ids, or
+  payloads. Causal reorder-buffer drops
+  (`causal-buffer-dropped`) are a different surface, not graded
+  here. The suggestion points at producer Lamport-clock
+  monotonicity and duplicate or late replays, and comparing
+  `getStats().causalBuffer.regressedMessages` over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

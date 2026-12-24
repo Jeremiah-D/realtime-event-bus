@@ -170,13 +170,13 @@ test('coexists with subscriber-queue-dropped without interference', () => {
 test('the check sits after subscriber-queue-dropped in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 51);
+  assert.equal(names.length, 52);
   assert.equal(
     names.indexOf('ttl-expired-messages'),
     names.indexOf('subscriber-queue-dropped') + 1,
   );
   assert.equal(
-    names.indexOf('outbox-relay-lag'),
+    names.indexOf('causal-regressed-messages'),
     names.indexOf('ttl-expired-messages') + 1,
   );
 });

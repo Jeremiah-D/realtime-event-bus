@@ -425,8 +425,8 @@ export interface DoctorInput {
    * invented here. Live stats always carry the total (zero when
    * no subscriber opted into causal delivery or nothing has
    * dropped), so absent means only an old snapshot. Count only:
-   * never payloads. `regressedMessages` is not graded here (a
-   * separate case).
+   * never payloads. `regressedMessages` is graded separately
+   * by `causal-regressed-messages` (EB-698).
    */
   causalBufferDropped?: { total: number; depth?: number };
   /**
@@ -711,6 +711,26 @@ export interface DoctorInput {
     total: number;
     byTopic: Array<{ topic: string; expired: number }>;
   };
+  /**
+   * Causal clock-regression deliveries (EB-698), copied from
+   * `getStats().causalBuffer.regressedMessages`: messages whose
+   * causal clock was below the source's expectation (a
+   * duplicate, or a late arrival from before the subscriber's
+   * horizon), delivered immediately without moving the
+   * expectation backwards — the happens-before wait was
+   * bypassed, but the message itself was not lost. Grading
+   * looks at the cumulative total only; it does not auto-clear
+   * when producers fix their clocks. No per-source or
+   * per-subscriber rows exist for this counter, so none are
+   * invented here. Live stats always carry the total (zero
+   * when no subscriber opted into causal delivery or nothing
+   * has regressed), so absent means only an old snapshot.
+   * Count only: never source names, subscriber ids, or
+   * payloads. Causal reorder-buffer drops
+   * (`causal-buffer-dropped`, EB-680) are a different surface
+   * and are not graded here.
+   */
+  causalRegressedMessages?: { total: number };
   /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
@@ -2337,7 +2357,7 @@ function checkCausalBufferDropped(input: DoctorInput): HealthCheck {
   // No per-source or per-subscriber rows exist for this counter,
   // so the detail carries counts only — never payloads.
   // Read-only: buffer bound and drop policy are unchanged;
-  // regressedMessages is not graded here (a separate case).
+  // regressedMessages is graded separately by EB-698.
   const causalBufferDropped = input.causalBufferDropped;
   if (causalBufferDropped === undefined) {
     return {
@@ -3224,6 +3244,57 @@ function checkTtlExpiredMessages(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkCausalRegressedMessages(input: DoctorInput): HealthCheck {
+  // EB-698: a causal subscriber's gate delivers a message
+  // immediately when its clock is below the source's
+  // expectation (a duplicate, or a late arrival from before
+  // the horizon), counting it in the cumulative
+  // getStats().causalBuffer.regressedMessages, but no check
+  // graded it: a producer whose Lamport clock goes backwards,
+  // or a replay source re-feeding old messages, silently
+  // bypasses the happens-before wait and exportBusHealth()
+  // still reports healthy. Distinct from causal-buffer-dropped
+  // (EB-680, buffered waits abandoned drop-oldest): here the
+  // message is delivered, not lost — only the ordering
+  // guarantee was given up for it. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691/692/693/694/695/696/697:
+  // a total above zero warns and does not auto-clear, with
+  // no threshold, and it never fails: the gate behaved as
+  // designed — the warning is that ordering was bypassed.
+  // No per-source or per-subscriber rows exist for this
+  // counter, so the detail carries the count only — never
+  // source names, subscriber ids, or payloads. Read-only:
+  // regression delivery and expectation semantics are
+  // unchanged, and causalBuffer.depth is not graded.
+  const causalRegressedMessages = input.causalRegressedMessages;
+  if (causalRegressedMessages === undefined) {
+    return {
+      name: 'causal-regressed-messages',
+      status: 'pass',
+      detail:
+        'no causal-regressed messages: no counters in this snapshot (it predates EB-698; live stats always carry them, zero when no causal message has been delivered immediately on clock regression)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = causalRegressedMessages;
+  if (total === 0) {
+    return {
+      name: 'causal-regressed-messages',
+      status: 'pass',
+      detail:
+        'no causal-regressed messages: 0 message(s) delivered immediately on causal clock regression since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'causal-regressed-messages',
+    status: 'warn',
+    detail: `causal-regressed messages since start: ${total} message(s) delivered immediately because their causal clock was below the source expectation (a duplicate or a late arrival from before the horizon) — the messages were delivered, not lost, but the happens-before wait was bypassed and the expectation was not moved backwards, and the counter does not auto-clear`,
+    suggestion:
+      'check producer Lamport-clock monotonicity and look for duplicate or late replays from before the subscriber horizon; the counter is cumulative and does not auto-clear — and compare getStats().causalBuffer.regressedMessages',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -3417,6 +3488,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkStreamJoinDropped(input),
     checkSubscriberQueueDropped(input),
     checkTtlExpiredMessages(input),
+    checkCausalRegressedMessages(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

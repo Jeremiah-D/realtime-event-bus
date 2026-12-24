@@ -82971,6 +82971,11 @@ export class EventBus {
           .filter((row) => row.expiredMessages > 0)
           .map((row) => ({ topic: row.topic, expired: row.expiredMessages })),
       },
+      // EB-698: cumulative clock-regression delivery total
+      // only — no per-source rows exist for this counter, and
+      // source names, subscriber ids, and payloads never enter
+      // the snapshot.
+      causalRegressedMessages: { total: stats.causalBuffer.regressedMessages },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,
