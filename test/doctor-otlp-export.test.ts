@@ -202,7 +202,7 @@ test('successful exports do not clear a cumulative failure warn', () => {
 test('the check sits after persistence-write-errors in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 53);
+  assert.equal(names.length, 54);
   assert.equal(
     names.indexOf('otlp-export-failures'),
     names.indexOf('persistence-write-errors') + 1,

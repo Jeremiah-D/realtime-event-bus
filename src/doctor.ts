@@ -755,6 +755,31 @@ export interface DoctorInput {
    */
   barrierDropped?: { total: number };
   /**
+   * Publishes admitted under a superseded schema version
+   * inside its `graceMs` migration window (EB-700), copied
+   * from `getStats().deprecatedSchemaVersions` and the
+   * per-topic `TopicStats.deprecatedSchemaVersions` rows:
+   * the payload validated against an older validator that a
+   * newer `setTopicSchemaVersion` registration superseded.
+   * These publishes were accepted, not lost — the warning
+   * is that producers still speaking the old schema will
+   * be rejected wholesale once the grace window closes.
+   * Grading looks at the cumulative total only; it does
+   * not auto-clear when producers migrate. Live stats
+   * always carry them (zero / no rows when no publish was
+   * ever admitted under a superseded version), so absent
+   * means only an old snapshot. Topic names and counts
+   * only: never payloads or schema-version details.
+   * Payload-structure drift (`schema-drift`) and
+   * retired-alias rejections (`alias-retired-publishes`,
+   * EB-693) are different surfaces and are not graded
+   * here.
+   */
+  deprecatedSchemaPublishes?: {
+    total: number;
+    byTopic: Array<{ topic: string; deprecated: number }>;
+  };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -3371,6 +3396,66 @@ function checkBarrierDropped(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkDeprecatedSchemaPublishes(input: DoctorInput): HealthCheck {
+  // EB-700: a publish admitted under a superseded schema
+  // version inside its graceMs migration window is counted
+  // in the cumulative getStats().deprecatedSchemaVersions /
+  // per-topic TopicStats.deprecatedSchemaVersions, but no
+  // check graded it: producers that never migrate keep
+  // publishing happily until the window closes, then their
+  // publishes are rejected wholesale with no prior health
+  // signal. Distinct from schema-drift (payload structure
+  // drift) and alias-retired-publishes (EB-693, publishes
+  // rejected after a migration alias expired): here the
+  // message was accepted, not lost. Same cumulative family
+  // as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691/692/693/694/695/696/697/698/699:
+  // a total above zero warns and does not auto-clear, with
+  // no threshold, and it never fails: admission behaved as
+  // configured — the warning is the closing window. Detail
+  // lists the worst topics first, truncated like
+  // checkTtlExpiredMessages. Topic names and counts only —
+  // never payloads or schema-version details. Read-only:
+  // grace-window admission and rejection semantics are
+  // unchanged.
+  const deprecatedSchemaPublishes = input.deprecatedSchemaPublishes;
+  if (deprecatedSchemaPublishes === undefined) {
+    return {
+      name: 'deprecated-schema-publishes',
+      status: 'pass',
+      detail:
+        'no deprecated-schema publishes: no counters in this snapshot (it predates EB-700; live stats always carry them, zero when no publish has been admitted under a superseded schema version inside its grace window)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = deprecatedSchemaPublishes;
+  if (total === 0) {
+    return {
+      name: 'deprecated-schema-publishes',
+      status: 'pass',
+      detail:
+        'no deprecated-schema publishes: 0 publish(es) admitted under a superseded schema version inside its graceMs migration window since start',
+      suggestion: 'none',
+    };
+  }
+  const byTopic = deprecatedSchemaPublishes.byTopic
+    .filter((row) => row.deprecated > 0)
+    .sort((a, b) => b.deprecated - a.deprecated || a.topic.localeCompare(b.topic));
+  const shown = byTopic.slice(0, 5);
+  const parts = shown.map((row) => `topic "${row.topic}": ${row.deprecated} deprecated`);
+  const topicDetail =
+    parts.length === 0
+      ? ''
+      : `${byTopic.length > shown.length ? ` (showing ${shown.length} of ${byTopic.length} topic(s))` : ''}: ${parts.join('; ')}`;
+  return {
+    name: 'deprecated-schema-publishes',
+    status: 'warn',
+    detail: `deprecated-schema publishes since start: ${total} publish(es) admitted under a superseded schema version inside its graceMs migration window — the messages were accepted, not lost, but producers still speaking the old schema will be rejected once the window closes, and the counter does not auto-clear${topicDetail}`,
+    suggestion:
+      'check producer schema migration progress on the listed topics and how much of the graceMs window remains before old-version publishes start being rejected; the counter is cumulative and does not auto-clear — and compare getStats().deprecatedSchemaVersions and the per-topic deprecatedSchemaVersions rows',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -3566,6 +3651,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkTtlExpiredMessages(input),
     checkCausalRegressedMessages(input),
     checkBarrierDropped(input),
+    checkDeprecatedSchemaPublishes(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

@@ -141,14 +141,14 @@ test('coexists with stream-join-dropped without interference', () => {
 test('the check sits after stream-join-dropped in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 53);
+  assert.equal(names.length, 54);
   assert.equal(
     names.indexOf('subscriber-queue-dropped'),
     names.indexOf('stream-join-dropped') + 1,
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('subscriber-queue-dropped') + 4,
+    names.indexOf('subscriber-queue-dropped') + 5,
   );
 });
 

@@ -8597,6 +8597,25 @@ Checks, in order:
   epoch monotonicity and the subscription audit log's
   `barrier_dropped` entries, and comparing
   `getStats().barrier.droppedBarriers` over time.
+- `deprecated-schema-publishes` — publishes admitted under a
+  superseded schema version inside its `graceMs` migration
+  window: the payload validated against an older validator
+  that a newer `setTopicSchemaVersion` registration
+  superseded. The messages were accepted, not lost — but
+  producers still speaking the old schema will be rejected
+  wholesale once the window closes, with no prior signal
+  once they migrate. Any total since start warns,
+  cumulative, with no threshold and never a failure; a
+  zero total passes, and the detail carries the total plus
+  the worst topics (truncated to five) — topic names and
+  counts only, never payloads or schema-version details.
+  Payload-structure drift (`schema-drift`) and
+  retired-alias rejections (`alias-retired-publishes`) are
+  different surfaces, not graded here. The suggestion
+  points at producer schema migration progress and the
+  remaining `graceMs` window, and comparing
+  `getStats().deprecatedSchemaVersions` and the per-topic
+  `deprecatedSchemaVersions` rows over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

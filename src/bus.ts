@@ -82981,6 +82981,17 @@ export class EventBus {
       // counter, and epochs, topic names, subscriber ids, and
       // payloads never enter the snapshot.
       barrierDropped: { total: stats.barrier.droppedBarriers },
+      // EB-700: cumulative superseded-schema admission total
+      // plus per-topic rows (only topics that ever admitted a
+      // publish under a graced old version) — topic names and
+      // counts only, payloads and schema-version details
+      // never enter the snapshot.
+      deprecatedSchemaPublishes: {
+        total: stats.deprecatedSchemaVersions,
+        byTopic: stats.topics
+          .filter((row) => row.deprecatedSchemaVersions > 0)
+          .map((row) => ({ topic: row.topic, deprecated: row.deprecatedSchemaVersions })),
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,
