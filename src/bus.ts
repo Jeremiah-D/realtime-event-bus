@@ -82953,6 +82953,14 @@ export class EventBus {
         lateTotal: stats.totalStreamJoinLate,
         evictedTotal: stats.totalStreamJoinEvicted,
       },
+      // EB-696: cumulative subscriber-queue shed/refused
+      // totals only (blocked is a subset of total) —
+      // subscriber ids, topic names, and payloads never
+      // enter the snapshot.
+      subscriberQueueDropped: {
+        total: stats.droppedMessages,
+        blockedTotal: stats.blockedMessages,
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

@@ -666,6 +666,27 @@ export interface DoctorInput {
    */
   streamJoinDropped?: { lateTotal: number; evictedTotal: number };
   /**
+   * Messages shed or refused by subscriber backpressure
+   * queues (EB-696), copied from `getStats().droppedMessages`
+   * / `.blockedMessages`: a slow consumer's queue saturates
+   * (count `queueSize` or byte `queueMaxBytes`) and whole
+   * queued messages are shed per the backpressure tier, while
+   * the `'block'` tier (EB-83) instead refuses new arrivals
+   * to preserve the backlog — those refusals are the
+   * `blockedTotal` subset, already included in `total` and
+   * never added again. Either way a consumer silently never
+   * receives those messages, and once the queue drains no
+   * live signal remains. Grading looks at the cumulative
+   * total only; it does not auto-clear when queues drain.
+   * Live stats always carry both (zero when no subscriber
+   * queue ever shed or refused a message), so absent means
+   * only an old snapshot. Counts only: never subscriber ids,
+   * topic names, or payloads. Shadow-queue sheds
+   * (`shadowDroppedMessages`) and per-lane drops are not
+   * graded here, to avoid double counting.
+   */
+  subscriberQueueDropped?: { total: number; blockedTotal: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -3066,6 +3087,56 @@ function checkStreamJoinDropped(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkSubscriberQueueDropped(input: DoctorInput): HealthCheck {
+  // EB-696: subscriber backpressure queues shed whole queued
+  // messages when a slow consumer saturates them (count or
+  // byte budget), and the 'block' tier (EB-83) refuses new
+  // arrivals instead of churning the preserved backlog. The
+  // cumulative getStats().droppedMessages held the shed +
+  // refused total (blockedMessages its 'block' subset), but
+  // no check graded it: a consumer can lose messages to its
+  // own queue and, once the queue drains, exportBusHealth()
+  // reports healthy with no live trace. Same cumulative
+  // family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691/692/693/694/695:
+  // a total above zero warns and does not auto-clear, with
+  // no threshold, and it never fails: the queue behaved as
+  // configured — the warning is that a consumer is slower
+  // than its queue budget. The blocked subset is reported
+  // inside the total, never added again. Counts only —
+  // never subscriber ids, topic names, or payloads.
+  // Read-only: backpressure drop/block semantics are
+  // unchanged, and shadowDroppedMessages and lanes.dropped
+  // are not graded.
+  const subscriberQueueDropped = input.subscriberQueueDropped;
+  if (subscriberQueueDropped === undefined) {
+    return {
+      name: 'subscriber-queue-dropped',
+      status: 'pass',
+      detail:
+        'no subscriber-queue drops: no counters in this snapshot (it predates EB-696; live stats always carry them, zero when no subscriber queue ever shed or refused a message)',
+      suggestion: 'none',
+    };
+  }
+  const { total, blockedTotal } = subscriberQueueDropped;
+  if (total === 0) {
+    return {
+      name: 'subscriber-queue-dropped',
+      status: 'pass',
+      detail:
+        'no subscriber-queue drops: 0 message(s) shed or refused by subscriber backpressure queues since start (blocked 0)',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'subscriber-queue-dropped',
+    status: 'warn',
+    detail: `subscriber-queue drops since start: ${total} message(s) shed or refused by subscriber backpressure queues (of which ${blockedTotal} refused under the 'block' tier) — each is a whole queued message a slow consumer never received, the blocked count is already included in the total and is not added again, and the counters do not auto-clear when the queues drain`,
+    suggestion:
+      'find the slow consumer(s) behind the saturated queues and raise queueSize or queueMaxBytes (or revisit the backpressure tier) if the drops are unintended; the counters are cumulative and do not auto-clear — and compare getStats().droppedMessages and getStats().blockedMessages',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -3257,6 +3328,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkAliasRetired(input),
     checkLateMessages(input),
     checkStreamJoinDropped(input),
+    checkSubscriberQueueDropped(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

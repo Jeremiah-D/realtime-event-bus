@@ -8530,6 +8530,23 @@ Checks, in order:
   evicted drops, and comparing
   `getStats().totalStreamJoinLate` and
   `getStats().totalStreamJoinEvicted` over time.
+- `subscriber-queue-dropped` — messages shed or refused by
+  subscriber backpressure queues: a slow consumer saturates
+  its queue (count `queueSize` or byte `queueMaxBytes`) and
+  whole queued messages are shed per the backpressure tier,
+  while the `'block'` tier (EB-83) refuses new arrivals to
+  preserve the backlog (that blocked count is a subset of
+  the total, never added again). Either way the consumer
+  silently never receives those messages, and once the
+  queue drains no live signal remains. Any total since
+  start warns, cumulative, with no threshold and never a
+  failure; a zero total passes, and the detail carries
+  counts only — never subscriber ids, topic names, or
+  payloads. The suggestion points at finding the slow
+  consumer and raising `queueSize` or `queueMaxBytes` (or
+  revisiting the backpressure tier), and comparing
+  `getStats().droppedMessages` and
+  `getStats().blockedMessages` over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck
