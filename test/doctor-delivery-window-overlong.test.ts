@@ -145,7 +145,7 @@ test('cumulative rejections alone pass once nothing is overlong (evidence, not c
 test('the check sits after subscriber-delivery-pauses in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 50);
+  assert.equal(names.length, 51);
   assert.equal(
     names.indexOf('delivery-window-overlong'),
     names.indexOf('subscriber-delivery-pauses') + 1,

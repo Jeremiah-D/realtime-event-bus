@@ -8547,6 +8547,25 @@ Checks, in order:
   revisiting the backpressure tier), and comparing
   `getStats().droppedMessages` and
   `getStats().blockedMessages` over time.
+- `ttl-expired-messages` — queued messages discarded because
+  their TTL expired before delivery: the deadline (topic TTL
+  via `setTopicTtl`, per-message `ttlMs`, or the subscriber
+  cap `subscriberTtlMs`) passes while a slow consumer's
+  backlog drains, and the whole message is dropped
+  undelivered. The count is queue-entry-level — a message
+  fanned out to N subscribers whose queues all expire it
+  contributes N — and once the consumer catches up no live
+  signal remains. Any total since start warns, cumulative,
+  with no threshold and never a failure; a zero total
+  passes, and the detail carries the total plus the worst
+  topics (truncated to five) — topic names and counts only,
+  never payloads or event times. Retained-snapshot expiry,
+  expiring-soon alerts, DLQ expiry, and subscription-lease
+  expiry are separate surfaces, not graded here. The
+  suggestion points at widening the topic TTL, `ttlMs`, or
+  `subscriberTtlMs` (or speeding up the slow consumer), and
+  comparing `getStats().expiredMessages` and the per-topic
+  `expiredMessages` rows over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

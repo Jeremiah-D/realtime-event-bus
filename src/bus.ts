@@ -82961,6 +82961,16 @@ export class EventBus {
         total: stats.droppedMessages,
         blockedTotal: stats.blockedMessages,
       },
+      // EB-697: cumulative TTL-expired queue-entry total plus
+      // per-topic rows (only topics that ever expired a queued
+      // message) — topic names and counts only, payloads and
+      // event times never enter the snapshot.
+      ttlExpiredMessages: {
+        total: stats.expiredMessages,
+        byTopic: stats.topics
+          .filter((row) => row.expiredMessages > 0)
+          .map((row) => ({ topic: row.topic, expired: row.expiredMessages })),
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

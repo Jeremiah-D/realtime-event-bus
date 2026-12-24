@@ -105,7 +105,7 @@ test('a single error already warns (no threshold, never fail)', () => {
 test('the check sits after decrypt-failures in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 50);
+  assert.equal(names.length, 51);
   assert.equal(
     names.indexOf('rebalance-listener-errors'),
     names.indexOf('decrypt-failures') + 1,

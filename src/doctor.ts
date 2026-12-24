@@ -687,6 +687,31 @@ export interface DoctorInput {
    */
   subscriberQueueDropped?: { total: number; blockedTotal: number };
   /**
+   * Messages discarded because their TTL expired before
+   * delivery (EB-697), copied from
+   * `getStats().expiredMessages` and the per-topic
+   * `TopicStats.expiredMessages` rows: a queued message whose
+   * deadline (topic TTL via `setTopicTtl`, per-message
+   * `ttlMs`, or the subscriber cap `subscriberTtlMs`) passes
+   * while a slow consumer's backlog drains is dropped whole
+   * and never delivered. The count is queue-entry-level:
+   * each discarded queue entry counts once, so a message
+   * fanned out to N subscribers whose queues all expire it
+   * contributes N. Grading looks at the cumulative total
+   * only; it does not auto-clear when consumers catch up.
+   * Live stats always carry them (zero / no rows when no
+   * queued message ever expired), so absent means only an
+   * old snapshot. Topic names and counts only: never
+   * payloads or event times. Retained-snapshot expiry
+   * (`retainedExpiredMessages`), expiring-soon alerts, DLQ
+   * expiry, and subscription-lease expiry are different
+   * expiry surfaces and are not graded here.
+   */
+  ttlExpiredMessages?: {
+    total: number;
+    byTopic: Array<{ topic: string; expired: number }>;
+  };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -3137,6 +3162,68 @@ function checkSubscriberQueueDropped(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkTtlExpiredMessages(input: DoctorInput): HealthCheck {
+  // EB-697: a queued message whose TTL deadline passes before
+  // delivery (topic TTL, per-message ttlMs, or the
+  // subscriberTtlMs cap) is discarded whole and counted in
+  // the cumulative getStats().expiredMessages / per-topic
+  // TopicStats.expiredMessages, but no check graded it: a
+  // consumer too slow for its TTL silently loses whole
+  // messages and, once it catches up, exportBusHealth()
+  // reports healthy with no live trace. Distinct from
+  // dlq-expired (dead-letter retention) and
+  // subscription-expiry (lease/idle unsubscribe). Same
+  // cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691/692/693/694/695/696:
+  // a total above zero warns and does not auto-clear, with
+  // no threshold, and it never fails: expiry behaved as
+  // configured — the warning is that a consumer is slower
+  // than its TTL budget. The count is queue-entry-level
+  // (fan-out to N expiring queues contributes N), stated in
+  // the detail so it is not read as distinct messages.
+  // Detail lists the worst topics first, truncated like
+  // checkMirrorConflicts. Topic names and counts only —
+  // never payloads or event times. Read-only: TTL expiry
+  // semantics are unchanged, and retainedExpiredMessages
+  // and expiring-soon alerts are not graded.
+  const ttlExpiredMessages = input.ttlExpiredMessages;
+  if (ttlExpiredMessages === undefined) {
+    return {
+      name: 'ttl-expired-messages',
+      status: 'pass',
+      detail:
+        'no TTL-expired messages: no counters in this snapshot (it predates EB-697; live stats always carry them, zero when no queued message ever expired before delivery)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = ttlExpiredMessages;
+  if (total === 0) {
+    return {
+      name: 'ttl-expired-messages',
+      status: 'pass',
+      detail:
+        'no TTL-expired messages: 0 queued message(s) discarded because their TTL expired before delivery since start',
+      suggestion: 'none',
+    };
+  }
+  const byTopic = ttlExpiredMessages.byTopic
+    .filter((row) => row.expired > 0)
+    .sort((a, b) => b.expired - a.expired || a.topic.localeCompare(b.topic));
+  const shown = byTopic.slice(0, 5);
+  const parts = shown.map((row) => `topic "${row.topic}": ${row.expired} expired`);
+  const topicDetail =
+    parts.length === 0
+      ? ''
+      : `${byTopic.length > shown.length ? ` (showing ${shown.length} of ${byTopic.length} topic(s))` : ''}: ${parts.join('; ')}`;
+  return {
+    name: 'ttl-expired-messages',
+    status: 'warn',
+    detail: `TTL-expired messages since start: ${total} queued message(s) discarded because their TTL expired before delivery — each is a whole message a too-slow consumer never received, counted per discarded queue entry (a message fanned out to N subscribers whose queues all expire it contributes N), and the counter does not auto-clear when consumers catch up${topicDetail}`,
+    suggestion:
+      'check the listed topics against consumer speed: widen the topic TTL (setTopicTtl), the per-message ttlMs, or the subscriberTtlMs cap if the expiries are unintended, or speed up / scale out the slow consumer(s); the counter is cumulative and does not auto-clear — and compare getStats().expiredMessages and the per-topic expiredMessages rows',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -3329,6 +3416,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkLateMessages(input),
     checkStreamJoinDropped(input),
     checkSubscriberQueueDropped(input),
+    checkTtlExpiredMessages(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

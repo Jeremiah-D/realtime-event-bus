@@ -121,9 +121,9 @@ test('coexists with mirror-conflicts without interference', () => {
 test('the check sits after mirror-conflicts in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 50);
+  assert.equal(names.length, 51);
   assert.equal(names.indexOf('schema-drift'), names.indexOf('mirror-conflicts') + 1);
-  assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('publish-rate-limited') + 7);
+  assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('publish-rate-limited') + 8);
 });
 
 test('bus integration: a real drift warns, matches getStats, count only, and does not auto-clear', async () => {
