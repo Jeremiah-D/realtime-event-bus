@@ -855,6 +855,24 @@ export interface DoctorInput {
    */
   lagSloBreaches?: { total: number };
   /**
+   * Processing-latency SLO miss excursions (EB-705), copied from
+   * `getStats().sloMisses`: edge-triggered excursions where a
+   * latency-SLO subscriber's windowed handler p99 crossed its
+   * `latencySlo.p99ThresholdMs` while `processingLatencySloAlert`
+   * attribution was armed. Excursion-level count only — not a
+   * count of over-threshold messages and not the current p99;
+   * the `slow-subscribers` check grades current p99 breaches
+   * separately, so the two never double-count. Grading looks at
+   * the cumulative total only; it does not auto-clear when p99
+   * falls back and the latch rearms. Live stats always carry the
+   * total (zero when attribution was never armed or no excursion
+   * ever fired), so absent means only an old snapshot. Count
+   * only: never subscriber ids, patterns, or payloads. The live
+   * `sloMissesByPhase` rows are evidence for the suggestion, not
+   * graded themselves.
+   */
+  sloMisses?: { total: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -3747,6 +3765,58 @@ function checkLagSloBreaches(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkSloMisses(input: DoctorInput): HealthCheck {
+  // EB-705: the processing-latency SLO (per-subscriber
+  // latencySlo.p99ThresholdMs over the windowed handler p99,
+  // EB-53) counts edge-triggered miss excursions in the
+  // cumulative getStats().sloMisses while
+  // processingLatencySloAlert attribution is armed (EB-133), but
+  // no check graded it and metrics.ts has no series for it:
+  // slow-subscribers only grades the current p99 window, so once
+  // p99 fell back and the alerted latch rearmed, a fired miss
+  // left no live signal and exportBusHealth() reported healthy.
+  // Excursion-level count only: not a count of over-threshold
+  // messages, not the current p99, and slow-subscribers grades
+  // the current breach separately, so the two never
+  // double-count. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691/692/693/694/695/696/697/698/699/700/701/702/703/704:
+  // a total above zero warns and does not auto-clear, with no
+  // threshold, and it never fails: the SLO fired as configured
+  // — the warning is that handlers fell behind it. Detail
+  // carries the count only — never subscriber ids, patterns, or
+  // payloads — and the live sloMissesByPhase rows are suggestion
+  // evidence, not graded themselves. Read-only: p99 window,
+  // alerted latch, and phase-attribution semantics are
+  // unchanged, and no Prometheus series is added.
+  const sloMisses = input.sloMisses;
+  if (sloMisses === undefined) {
+    return {
+      name: 'slo-misses',
+      status: 'pass',
+      detail:
+        'no SLO misses: no counters in this snapshot (it predates EB-705; live stats always carry them, zero when processing-latency SLO attribution was never armed or no excursion ever fired)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = sloMisses;
+  if (total === 0) {
+    return {
+      name: 'slo-misses',
+      status: 'pass',
+      detail:
+        'no SLO misses: 0 processing-latency SLO miss excursion(s) since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'slo-misses',
+    status: 'warn',
+    detail: `SLO misses since start: ${total} processing-latency SLO miss excursion(s) fired — each is one edge-triggered excursion (a latency-SLO subscriber's windowed handler p99 crossed its latencySlo.p99ThresholdMs for a subscriber created while processingLatencySloAlert attribution was armed), not a count of over-threshold messages and not the current p99; slow-subscribers grades current p99 breaches separately, so the two do not double-count, and the counter does not auto-clear when p99 falls back and the latch rearms`,
+    suggestion:
+      'inspect the slow handlers behind the misses and check whether their latencySlo p99 thresholds still match handler speed, tuning the per-subscriber latencySlo options or the attribution arming via setProcessingLatencySloAlert if the misses are unintended; compare getStats().sloMissesByPhase for per-subscriber phase attribution (queue wait vs handler time) and getStats().sloMisses over time — excursions are only counted for subscribers created while processingLatencySloAlert attribution is armed (setProcessingLatencySloAlert governs new subscriptions; already-armed subscribers keep counting), so a zero total may mean attribution was never armed for them and their misses go uncounted; the counter is cumulative and does not auto-clear',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -3947,6 +4017,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkTopicRateLimited(input),
     checkThrottledMessages(input),
     checkLagSloBreaches(input),
+    checkSloMisses(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

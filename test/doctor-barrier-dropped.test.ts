@@ -133,7 +133,7 @@ test('coexists with barrier-overflowed without interference', () => {
 test('the check sits after causal-regressed-messages in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 58);
+  assert.equal(names.length, 59);
   assert.equal(
     names.indexOf('barrier-dropped'),
     names.indexOf('causal-regressed-messages') + 1,
@@ -156,7 +156,7 @@ test('the check sits after causal-regressed-messages in the fixed order', () => 
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('throttled-messages') + 2,
+    names.indexOf('throttled-messages') + 3,
   );
 });
 

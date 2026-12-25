@@ -8685,6 +8685,26 @@ Checks, in order:
   installed, so false there means new breaches go uncounted
   and unpaged — install one via `setLagSloBreachCallback`),
   and `getStats().lagSloBreaches` over time.
+- `slo-misses` — processing-latency SLO miss excursions:
+  edge-triggered excursions where a latency-SLO subscriber's
+  windowed handler p99 crossed its `latencySlo.p99ThresholdMs`
+  for a subscriber created while `processingLatencySloAlert`
+  attribution was armed
+  (`getStats().sloMisses`). Excursion-level count only — not a
+  count of over-threshold messages and not the current p99;
+  `slow-subscribers` grades current p99 breaches separately, so
+  the two do not double-count, and a miss stays visible after
+  p99 falls back and the latch rearms. Any total since start
+  warns, cumulative, with no threshold and never a failure; a
+  zero total passes (including when attribution was never
+  armed for a subscriber, since excursions are only counted
+  for subscribers created while it is armed), and
+  the detail carries the count only — never subscriber ids,
+  patterns, or payloads. The suggestion points at the slow
+  handlers, tuning the per-subscriber `latencySlo` thresholds
+  or the attribution arming via `setProcessingLatencySloAlert`,
+  and comparing `getStats().sloMissesByPhase` phase attribution
+  and `getStats().sloMisses` over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

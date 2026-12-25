@@ -83015,6 +83015,11 @@ export class EventBus {
       // and group ids, topics, and payloads never enter the
       // snapshot.
       lagSloBreaches: { total: stats.lagSloBreaches },
+      // EB-705: cumulative processing-latency SLO miss
+      // excursion total only — no per-subscriber rows are
+      // carried, and subscriber ids, patterns, and payloads
+      // never enter the snapshot.
+      sloMisses: { total: stats.sloMisses },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,
