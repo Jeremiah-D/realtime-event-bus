@@ -145,9 +145,9 @@ test('coexists with global-rate-limited without interference', () => {
 test('the check sits after global-rate-limited in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 57);
+  assert.equal(names.length, 58);
   assert.equal(names.indexOf('publish-rate-limited'), names.indexOf('global-rate-limited') + 1);
-  assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('publish-rate-limited') + 14);
+  assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('publish-rate-limited') + 15);
 });
 
 test('bus integration: real per-publisher and per-key sheds warn, match getStats, counts only, and do not auto-clear', async () => {

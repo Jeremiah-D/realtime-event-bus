@@ -8665,6 +8665,26 @@ Checks, in order:
   `setThrottle`, and comparing the live
   `getStats().throttledSubscribers` count and
   `getStats().throttledMessages` over time.
+- `lag-slo-breaches` — consumer-group lag SLO breach
+  episodes: edge-triggered episodes where a group's lag held
+  past the `groupLag.slo` bounds (`maxLagMessages` /
+  `maxLagMs`) for `breachSamples` consecutive samples
+  (`getStats().lagSloBreaches`). Episode-level count only —
+  not a message count and not the current lag;
+  `consumer-group-lag` grades current lag over threshold
+  separately, so the two do not double-count, and a breach
+  stays visible after lag falls back and the latch rearms.
+  Any total since start warns, cumulative, with no threshold
+  and never a failure; a zero total passes, and the detail
+  carries the count only — never group ids, topics, or
+  payloads. The suggestion points at scaling the lagging
+  consumer groups, committing offsets, and tuning the SLO
+  bounds via `setLagSlo`, and comparing the live
+  `getStats().groupLag` rows, `getStats().lagSloHasBreachCallback`
+  (episodes are only counted while a breach callback is
+  installed, so false there means new breaches go uncounted
+  and unpaged — install one via `setLagSloBreachCallback`),
+  and `getStats().lagSloBreaches` over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

@@ -836,6 +836,25 @@ export interface DoctorInput {
    */
   throttledMessages?: { total: number };
   /**
+   * Consumer-group lag SLO breach episodes (EB-704), copied from
+   * `getStats().lagSloBreaches`: edge-triggered episodes where a
+   * group's lag held past the `groupLag.slo` bounds
+   * (`maxLagMessages` / `maxLagMs`) for `breachSamples`
+   * consecutive samples. Episode-level count only — not a
+   * message count and not the current lag; the
+   * `consumer-group-lag` check grades current lag over
+   * threshold separately, so the two never double-count.
+   * Grading looks at the cumulative total only; it does not
+   * auto-clear when lag falls back and the latch rearms. Live
+   * stats always carry the total (zero when no SLO is
+   * configured or none ever breached), so absent means only an
+   * old snapshot. Count only: never group ids, topics, or
+   * payloads. The live `groupLag` rows and
+   * `lagSloHasBreachCallback` are evidence for the suggestion,
+   * not graded themselves.
+   */
+  lagSloBreaches?: { total: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -3675,6 +3694,59 @@ function checkThrottledMessages(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkLagSloBreaches(input: DoctorInput): HealthCheck {
+  // EB-704: the consumer-group lag SLO (groupLag.slo
+  // maxLagMessages/maxLagMs + breachSamples sustained sampling)
+  // counts edge-triggered breach episodes in the cumulative
+  // getStats().lagSloBreaches, but no check graded it:
+  // consumer-group-lag only grades current lag over threshold,
+  // so once lag fell back and the latch rearmed, a breached SLO
+  // left no live signal and exportBusHealth() reported healthy.
+  // Episodes are only counted while an onLagSloBreach callback
+  // is installed (check() returns early without one), so the
+  // suggestion also surfaces lagSloHasBreachCallback: false
+  // means new breaches go uncounted and unpaged. Episode-level count
+  // only: not a message count, not the current lag, and
+  // consumer-group-lag grades the current excursion separately,
+  // so the two never double-count. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691/692/693/694/695/696/697/698/699/700/701/702/703:
+  // a total above zero warns and does not auto-clear, with no
+  // threshold, and it never fails: the SLO fired as configured
+  // — the warning is that consumers fell behind it. Detail
+  // carries the count only — never group ids, topics, or
+  // payloads — and the live groupLag rows and
+  // lagSloHasBreachCallback are suggestion evidence, not graded
+  // themselves. Read-only: LagSloMonitor latch and
+  // breachSamples semantics are unchanged.
+  const lagSloBreaches = input.lagSloBreaches;
+  if (lagSloBreaches === undefined) {
+    return {
+      name: 'lag-slo-breaches',
+      status: 'pass',
+      detail:
+        'no lag SLO breaches: no counters in this snapshot (it predates EB-704; live stats always carry them, zero when no consumer-group lag SLO ever breached)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = lagSloBreaches;
+  if (total === 0) {
+    return {
+      name: 'lag-slo-breaches',
+      status: 'pass',
+      detail:
+        'no lag SLO breaches: 0 consumer-group lag SLO breach episode(s) since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'lag-slo-breaches',
+    status: 'warn',
+    detail: `lag SLO breaches since start: ${total} consumer-group lag SLO breach episode(s) fired — each is one edge-triggered episode (the groupLag.slo maxLagMessages/maxLagMs bound held for breachSamples consecutive samples), not a message count and not the current lag; consumer-group-lag grades current lag over threshold separately, so the two do not double-count, and the counter does not auto-clear when lag falls back and the latch rearms`,
+    suggestion:
+      'scale the lagging consumer groups or commit offsets for work already done, and check whether the SLO bounds still match drain speed, tuning via setLagSlo if the breaches are unintended; compare getStats().groupLag for current per-group lag and getStats().lagSloHasBreachCallback — episodes are only counted while a breach callback is installed, so false there means new breaches go uncounted and unpaged (install one via setLagSloBreachCallback) — and getStats().lagSloBreaches over time; the counter is cumulative and does not auto-clear',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -3874,6 +3946,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkDeadLetteredMessages(input),
     checkTopicRateLimited(input),
     checkThrottledMessages(input),
+    checkLagSloBreaches(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

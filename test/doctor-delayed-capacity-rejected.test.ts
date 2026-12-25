@@ -129,14 +129,14 @@ test('coexists with missed-deadline without interference', () => {
 test('the check sits after missed-deadline in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 57);
+  assert.equal(names.length, 58);
   assert.equal(
     names.indexOf('delayed-capacity-rejected'),
     names.indexOf('missed-deadline') + 1,
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('publish-rate-limited') + 14,
+    names.indexOf('publish-rate-limited') + 15,
   );
 });
 

@@ -83010,6 +83010,11 @@ export class EventBus {
       // — no per-subscriber rows are carried, and payloads
       // and subscriber ids never enter the snapshot.
       throttledMessages: { total: stats.throttledMessages },
+      // EB-704: cumulative consumer-group lag SLO breach
+      // episode total only — no per-group rows are carried,
+      // and group ids, topics, and payloads never enter the
+      // snapshot.
+      lagSloBreaches: { total: stats.lagSloBreaches },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,
