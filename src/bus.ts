@@ -82996,6 +82996,16 @@ export class EventBus {
       // no per-subscriber rows are carried, and payloads,
       // subscriber ids, and topics never enter the snapshot.
       deadLetteredMessages: { total: stats.deadLetteredMessages },
+      // EB-702: cumulative per-topic rate-limit shed total
+      // plus per-topic rows (only topics that ever shed) —
+      // topic names and counts only, publisher identities
+      // and payloads never enter the snapshot.
+      topicRateLimited: {
+        total: stats.rateLimitedMessages,
+        byTopic: stats.topics
+          .filter((row) => row.rateLimitedMessages > 0)
+          .map((row) => ({ topic: row.topic, rateLimited: row.rateLimitedMessages })),
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

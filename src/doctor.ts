@@ -798,6 +798,27 @@ export interface DoctorInput {
    */
   deadLetteredMessages?: { total: number };
   /**
+   * Per-topic publish rate-limit shed (EB-702), copied from
+   * `getStats().rateLimitedMessages` and the per-topic
+   * `TopicStats.rateLimitedMessages` rows: publishes shed
+   * because the topic's token bucket (`setTopicRateLimit`)
+   * was empty. Those publishes were never fanned out and
+   * `publish` returned 0, but unlike the bus-wide
+   * (`global-rate-limited`, EB-689) and per-publisher/per-key
+   * (`publish-rate-limited`, EB-690) admission sheds, each
+   * per-topic shed consumes a sequence number, so subscribers
+   * observe the loss as a sequence gap. Grading looks at the
+   * cumulative total only; it does not auto-clear when the
+   * bucket refills or the rule is cleared. Live stats always
+   * carry them (zero / no rows when no per-topic limit ever
+   * shed), so absent means only an old snapshot. Topic names
+   * and counts only: never publisher identities or payloads.
+   */
+  topicRateLimited?: {
+    total: number;
+    byTopic: Array<{ topic: string; rateLimited: number }>;
+  };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -3523,6 +3544,69 @@ function checkDeadLetteredMessages(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkTopicRateLimited(input: DoctorInput): HealthCheck {
+  // EB-702: the per-topic publish rate limit
+  // (setTopicRateLimit) sheds publishes when the topic's
+  // token bucket is exhausted, counted in the cumulative
+  // getStats().rateLimitedMessages / per-topic
+  // TopicStats.rateLimitedMessages. The bus-wide lane
+  // (EB-689) and the per-publisher/per-key lanes (EB-690)
+  // are graded, but no check graded this one: a topic limit
+  // set below offered load keeps shedding publishes that
+  // will never deliver while exportBusHealth() reports
+  // healthy (the sequence-gaps suggestion only mentions
+  // rateLimitedMessages as a possible cause to compare).
+  // Unlike the EB-689/690 admission sheds, each per-topic
+  // shed consumes a sequence number, so subscribers observe
+  // a gap. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691/692/693/694/695/696/697/698/699/700/701:
+  // a total above zero warns and does not auto-clear, with
+  // no threshold, and it never fails: the bus itself is
+  // serving and the shed is the configured limit doing its
+  // job — the warning is that it is biting. Detail lists
+  // the worst topics first, truncated like
+  // checkDeprecatedSchemaPublishes. Topic names and counts
+  // only — never publisher identities or payloads.
+  // Read-only: the limiter, sequence-number consumption,
+  // and admission semantics are unchanged.
+  const topicRateLimited = input.topicRateLimited;
+  if (topicRateLimited === undefined) {
+    return {
+      name: 'topic-rate-limited',
+      status: 'pass',
+      detail:
+        'no topic rate-limited publishes: no counters in this snapshot (it predates EB-702; live stats always carry them, zero when no per-topic publish rate limit ever shed)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = topicRateLimited;
+  if (total === 0) {
+    return {
+      name: 'topic-rate-limited',
+      status: 'pass',
+      detail:
+        'no topic rate-limited publishes: 0 publish(es) shed by a per-topic publish rate limit since start',
+      suggestion: 'none',
+    };
+  }
+  const byTopic = topicRateLimited.byTopic
+    .filter((row) => row.rateLimited > 0)
+    .sort((a, b) => b.rateLimited - a.rateLimited || a.topic.localeCompare(b.topic));
+  const shown = byTopic.slice(0, 5);
+  const parts = shown.map((row) => `topic "${row.topic}": ${row.rateLimited} rate-limited`);
+  const topicDetail =
+    parts.length === 0
+      ? ''
+      : `${byTopic.length > shown.length ? ` (showing ${shown.length} of ${byTopic.length} topic(s))` : ''}: ${parts.join('; ')}`;
+  return {
+    name: 'topic-rate-limited',
+    status: 'warn',
+    detail: `topic rate-limited publishes since start: ${total} publish(es) shed because a per-topic publish rate limit token bucket was exhausted — those publishes were never fanned out and will not deliver, each shed consumed a sequence number so subscribers observe a gap, and the counter does not auto-clear when the bucket refills${topicDetail}`,
+    suggestion:
+      'check whether the per-topic publish rate limits on the listed topics still match offered load and raise them via setTopicRateLimit if the shed is unintended (or shed load upstream) — this is the per-topic lane, distinct from the bus-wide global-rate-limited and per-publisher/per-key publish-rate-limited lanes; the counter is cumulative and does not auto-clear — and compare getStats().rateLimitedMessages and the per-topic rateLimitedMessages rows',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -3720,6 +3804,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkBarrierDropped(input),
     checkDeprecatedSchemaPublishes(input),
     checkDeadLetteredMessages(input),
+    checkTopicRateLimited(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

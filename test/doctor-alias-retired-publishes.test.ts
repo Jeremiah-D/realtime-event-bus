@@ -132,14 +132,14 @@ test('coexists with unregistered-topic-publishes without interference', () => {
 test('the check sits after unregistered-topic-publishes in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 55);
+  assert.equal(names.length, 56);
   assert.equal(
     names.indexOf('alias-retired-publishes'),
     names.indexOf('unregistered-topic-publishes') + 1,
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('alias-retired-publishes') + 9,
+    names.indexOf('alias-retired-publishes') + 10,
   );
 });
 

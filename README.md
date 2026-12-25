@@ -8633,6 +8633,23 @@ Checks, in order:
   `getDeadLetterMessages(subId)`, and `replayDeadLetter` for
   recoverable entries, and comparing
   `getStats().deadLetteredMessages` over time.
+- `topic-rate-limited` — per-topic publish rate-limit shed:
+  publishes shed because a topic's token bucket
+  (`setTopicRateLimit`, `getStats().rateLimitedMessages`)
+  was empty. Those publishes were never fanned out and will
+  not deliver, and unlike the bus-wide (`global-rate-limited`)
+  and per-publisher/per-key (`publish-rate-limited`)
+  admission sheds, each per-topic shed consumes a sequence
+  number, so subscribers observe a gap. Any total since
+  start warns, cumulative, with no threshold and never a
+  failure; a zero total passes, and the detail carries the
+  total plus the worst topics (truncated to five) — topic
+  names and counts only, never publisher identities or
+  payloads. The suggestion points at whether the listed
+  topics' limits still match offered load and raising them
+  via `setTopicRateLimit`, and comparing
+  `getStats().rateLimitedMessages` and the per-topic
+  `rateLimitedMessages` rows over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck
