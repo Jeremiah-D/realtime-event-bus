@@ -83020,6 +83020,9 @@ export class EventBus {
       // carried, and subscriber ids, patterns, and payloads
       // never enter the snapshot.
       sloMisses: { total: stats.sloMisses },
+      // EB-706: live operator-paused groupIds only — member
+      // ids, patterns, and payloads never enter the snapshot.
+      pausedGroups: stats.pausedGroups,
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

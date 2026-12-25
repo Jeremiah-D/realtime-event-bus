@@ -873,6 +873,22 @@ export interface DoctorInput {
    */
   sloMisses?: { total: number };
   /**
+   * Operator-paused consumer groups (EB-706), copied from
+   * `getStats().pausedGroups`: groupIds held by `pauseGroup`
+   * (EB-141), sorted. Live grading, not cumulative: the check
+   * warns while any group is paused and self-clears on
+   * `resumeGroup`. The pause is sticky across member churn —
+   * a group dissolved and re-created under the same groupId
+   * stays paused, and only `resumeGroup` clears it (which
+   * itself needs a live competing set under that groupId).
+   * Absent on snapshots taken before EB-706 wired it through —
+   * treated exactly like no groups paused. Group ids only:
+   * never member ids, patterns, or payloads. The live
+   * `groupLag` rows are evidence for the suggestion, not
+   * graded themselves.
+   */
+  pausedGroups?: string[];
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -3817,6 +3833,44 @@ function checkSloMisses(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkPausedGroups(input: DoctorInput): HealthCheck {
+  const paused = input.pausedGroups ?? [];
+  // EB-706: grade on the live pause set only. A group pause
+  // (EB-141) holds delivery to every member while per-member
+  // backlogs keep queueing under their normal backpressure
+  // policies — nothing is shed by the pause itself, exactly
+  // like a queue-mode topic pause (EB-625) — so it warns and
+  // never fails, and it self-clears on resumeGroup. The pause
+  // is sticky across member churn: a group dissolved and
+  // re-created under a paused groupId stays paused, and only
+  // resumeGroup clears it (resumeGroup itself needs a live
+  // competing set, so a dissolved group's pause cannot be
+  // cleared until the group exists again). Without this check
+  // a forgotten resume left exportBusHealth() healthy while
+  // the group's backlog only grew. Detail carries group ids
+  // only — never member ids, patterns, or payloads — and the
+  // live groupLag rows are suggestion evidence, not graded
+  // themselves. Read-only: pause/resume/sticky semantics are
+  // unchanged, subscriber manuallyPaused pauses are not
+  // graded (EB-639 exclusion stands), and no audit action is
+  // added.
+  if (paused.length === 0) {
+    return {
+      name: 'paused-groups',
+      status: 'pass',
+      detail: 'no consumer groups paused',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'paused-groups',
+    status: 'warn',
+    detail: `${paused.length} consumer group(s) paused by the operator: ${paused.map((g) => `"${g}"`).join(', ')} — delivery to every member is held while per-member backlogs keep queueing (the pause itself sheds nothing), so group lag grows until resumed; the pause is sticky across member churn: a group dissolved and re-created under a paused groupId stays paused, and only resumeGroup clears it`,
+    suggestion:
+      'if the pause is no longer intended, resumeGroup the listed groupId(s) (resumeGroup needs a live competing set under the groupId, so a dissolved group must be re-created before its sticky pause can be cleared); if it is intended, compare getStats().pausedGroups and watch getStats().groupLag for the held groups\' backlog growth',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -4018,6 +4072,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkThrottledMessages(input),
     checkLagSloBreaches(input),
     checkSloMisses(input),
+    checkPausedGroups(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

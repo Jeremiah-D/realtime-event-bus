@@ -8705,6 +8705,25 @@ Checks, in order:
   or the attribution arming via `setProcessingLatencySloAlert`,
   and comparing `getStats().sloMissesByPhase` phase attribution
   and `getStats().sloMisses` over time.
+- `paused-groups` — operator-paused consumer groups
+  (`pauseGroup`, EB-141; `getStats().pausedGroups`): delivery
+  to every member is held while per-member backlogs keep
+  queueing under their normal backpressure policies — the
+  pause itself sheds nothing, like a queue-mode
+  `paused-topics` pause — so any paused group warns, graded
+  on the live pause set with no threshold and never a
+  failure, and it self-clears on `resumeGroup`. The pause is
+  sticky across member churn: a group dissolved and
+  re-created under a paused groupId stays paused, and only
+  `resumeGroup` clears it (which itself needs a live
+  competing set under that groupId, so a dissolved group
+  must be re-created before its sticky pause can be
+  cleared). An empty or absent list passes, and the detail
+  carries group ids only — never member ids, patterns, or
+  payloads. The suggestion points at `resumeGroup` when the
+  pause is no longer intended, and comparing
+  `getStats().pausedGroups` and `getStats().groupLag` for
+  the held groups' backlog growth when it is.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck
