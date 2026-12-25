@@ -107,7 +107,7 @@ test('a single exhaustion already warns (no threshold, never fail)', () => {
 test('the check sits after subscriber-oversize-dropped in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 54);
+  assert.equal(names.length, 55);
   assert.equal(
     names.indexOf('auto-replay-exhausted'),
     names.indexOf('subscriber-oversize-dropped') + 1,
@@ -118,7 +118,7 @@ test('the check sits after subscriber-oversize-dropped in the fixed order', () =
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('publish-rate-limited') + 11,
+    names.indexOf('publish-rate-limited') + 12,
   );
 });
 
@@ -190,7 +190,12 @@ test('bus integration: a replay that succeeds within budget does not warn', asyn
     assert.equal(stats.autoReplayed, 1);
     assert.equal(stats.autoReplayExhausted, 0);
     const report = bus.exportBusHealth();
-    assert.equal(report.status, 'healthy');
+    // EB-701: the one dead-letter enqueue itself now warns
+    // cumulatively, so the report is degraded even though the
+    // auto-replay succeeded and this check passes.
+    assert.equal(report.status, 'degraded');
+    assert.equal(check(report, 'dead-lettered-messages').status, 'warn');
+    assert.equal(check(report, 'auto-replay-exhausted').status, 'pass');
     assert.equal(
       check(report, 'auto-replay-exhausted').detail,
       'no auto-replay budget exhaustion: 0 dead letter(s) exhausted their auto-replay budget and were marked poisoned since start',

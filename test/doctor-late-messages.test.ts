@@ -126,14 +126,14 @@ test('coexists with alias-retired-publishes without interference', () => {
 test('the check sits after alias-retired-publishes in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 54);
+  assert.equal(names.length, 55);
   assert.equal(
     names.indexOf('late-messages'),
     names.indexOf('alias-retired-publishes') + 1,
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('late-messages') + 7,
+    names.indexOf('late-messages') + 8,
   );
 });
 

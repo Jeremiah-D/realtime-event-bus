@@ -82992,6 +82992,10 @@ export class EventBus {
           .filter((row) => row.deprecatedSchemaVersions > 0)
           .map((row) => ({ topic: row.topic, deprecated: row.deprecatedSchemaVersions })),
       },
+      // EB-701: cumulative dead-letter enqueue total only —
+      // no per-subscriber rows are carried, and payloads,
+      // subscriber ids, and topics never enter the snapshot.
+      deadLetteredMessages: { total: stats.deadLetteredMessages },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

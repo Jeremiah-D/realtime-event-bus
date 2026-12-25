@@ -780,6 +780,24 @@ export interface DoctorInput {
     byTopic: Array<{ topic: string; deprecated: number }>;
   };
   /**
+   * Cumulative dead-letter enqueues (EB-701), copied from
+   * `getStats().deadLetteredMessages`: every reliable-
+   * subscription message that exhausted its redelivery budget
+   * and was moved into a dead-letter queue. Grading looks at
+   * the cumulative total only; it does not auto-clear when the
+   * DLQ drains — `dead-letter-backlog` grades only the live
+   * stock still held, so once entries are replayed, expired,
+   * or evicted, the historical enqueue volume would otherwise
+   * leave no trace in the report. No per-subscriber rows are
+   * carried here, so none are invented. Live stats always
+   * carry the total (zero when no message has ever been
+   * dead-lettered), so absent means only an old snapshot.
+   * Count only: never payloads, subscriber ids, or topics.
+   * DLQ TTL expiry (`dlq-expired`, EB-677) and auto-replay
+   * exhaustion are different surfaces and are not graded here.
+   */
+  deadLetteredMessages?: { total: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -3456,6 +3474,55 @@ function checkDeprecatedSchemaPublishes(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkDeadLetteredMessages(input: DoctorInput): HealthCheck {
+  // EB-701: a reliable-subscription message that exhausts its
+  // redelivery budget is moved into the dead-letter queue and
+  // counted in the cumulative getStats().deadLetteredMessages,
+  // but no check graded it: dead-letter-backlog grades only
+  // the live stock still held, so once the DLQ drains (replay,
+  // TTL expiry, eviction) exportBusHealth() reports healthy
+  // again and the historical enqueue volume — handlers failing
+  // often enough to exhaust redelivery — leaves no trace.
+  // Distinct from dlq-expired (EB-677, entries dropped past
+  // their TTL) and auto-replay exhaustion: here the enqueue
+  // itself is the signal. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691/692/693/694/695/696/697/698/699/700:
+  // a total above zero warns and does not auto-clear, with
+  // no threshold, and it never fails: dead-lettering behaved
+  // as configured — the warning is that deliveries kept
+  // failing. Detail carries the count only and distinguishes
+  // cumulative enqueues from the live backlog — never
+  // payloads, subscriber ids, or topics. Read-only: DLQ
+  // enqueue, replay, and eviction semantics are unchanged.
+  const deadLetteredMessages = input.deadLetteredMessages;
+  if (deadLetteredMessages === undefined) {
+    return {
+      name: 'dead-lettered-messages',
+      status: 'pass',
+      detail:
+        'no dead-lettered messages: no counters in this snapshot (it predates EB-701; live stats always carry them, zero when no message has exhausted its redelivery budget and been moved into a dead-letter queue)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = deadLetteredMessages;
+  if (total === 0) {
+    return {
+      name: 'dead-lettered-messages',
+      status: 'pass',
+      detail:
+        'no dead-lettered messages: 0 message(s) exhausted their redelivery budget and were moved into a dead-letter queue since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'dead-lettered-messages',
+    status: 'warn',
+    detail: `dead-lettered messages since start: ${total} message(s) exhausted their redelivery budget and were moved into a dead-letter queue — this is the cumulative enqueue count, not the live backlog (dead-letter-backlog grades what is still held), and draining the queue does not clear this counter`,
+    suggestion:
+      'check why handlers keep failing through the whole redelivery budget (poison payloads, a broken downstream), inspect getDeadLetterMessages(subId) for what is still held, and replayDeadLetter the recoverable entries once fixed; the counter is cumulative and does not auto-clear — and compare getStats().deadLetteredMessages',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -3652,6 +3719,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkCausalRegressedMessages(input),
     checkBarrierDropped(input),
     checkDeprecatedSchemaPublishes(input),
+    checkDeadLetteredMessages(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

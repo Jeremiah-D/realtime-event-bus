@@ -8616,6 +8616,23 @@ Checks, in order:
   remaining `graceMs` window, and comparing
   `getStats().deprecatedSchemaVersions` and the per-topic
   `deprecatedSchemaVersions` rows over time.
+- `dead-lettered-messages` — cumulative dead-letter enqueues:
+  every reliable-subscription message that exhausted its
+  redelivery budget and was moved into a dead-letter queue
+  (`getStats().deadLetteredMessages`). `dead-letter-backlog`
+  grades only the live stock still held, so once the queue
+  drains — replayed, expired, or evicted — the historical
+  enqueue volume would leave no trace. Any total since start
+  warns, cumulative, with no threshold and never a failure;
+  a zero total passes, and the detail carries the count only,
+  distinguishing cumulative enqueues from the live backlog —
+  never payloads, subscriber ids, or topics. DLQ TTL expiry
+  (`dlq-expired`) and auto-replay exhaustion are different
+  surfaces, not graded here. The suggestion points at handler
+  failures through the whole redelivery budget,
+  `getDeadLetterMessages(subId)`, and `replayDeadLetter` for
+  recoverable entries, and comparing
+  `getStats().deadLetteredMessages` over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck
