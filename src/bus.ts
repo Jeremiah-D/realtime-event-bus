@@ -83006,6 +83006,10 @@ export class EventBus {
           .filter((row) => row.rateLimitedMessages > 0)
           .map((row) => ({ topic: row.topic, rateLimited: row.rateLimitedMessages })),
       },
+      // EB-703: cumulative adaptive-throttling shed total only
+      // — no per-subscriber rows are carried, and payloads
+      // and subscriber ids never enter the snapshot.
+      throttledMessages: { total: stats.throttledMessages },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

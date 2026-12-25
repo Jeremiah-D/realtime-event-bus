@@ -819,6 +819,23 @@ export interface DoctorInput {
     byTopic: Array<{ topic: string; rateLimited: number }>;
   };
   /**
+   * Adaptive publish-side throttling shed (EB-703), copied from
+   * `getStats().throttledMessages`: messages shed before enqueue
+   * because an opt-in throttled subscriber's queue was over its
+   * high-water mark (`SubscribeOptions.throttle`). Those messages
+   * never reached the queue and surface as sequence gaps.
+   * Grading looks at the cumulative total only; it does not
+   * auto-clear when throttling disengages or the queue drains.
+   * Live stats always carry the total (zero when no adaptive
+   * throttling ever shed), so absent means only an old snapshot.
+   * Count only: never payloads or subscriber ids. Post-enqueue
+   * queue shed (`subscriber-queue-dropped`) is a different
+   * surface and is not graded here, so the two never
+   * double-count. The live `throttledSubscribers` count is
+   * evidence for the suggestion, not graded itself.
+   */
+  throttledMessages?: { total: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -3607,6 +3624,57 @@ function checkTopicRateLimited(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkThrottledMessages(input: DoctorInput): HealthCheck {
+  // EB-703: opt-in adaptive publish-side throttling
+  // (SubscribeOptions.throttle) sheds messages before enqueue
+  // when a slow subscriber's queue is over its high-water
+  // mark, counted in the cumulative
+  // getStats().throttledMessages, but no check graded it: a
+  // consumer too slow for its offered load kept losing
+  // messages at the publish side (surfacing as sequence gaps)
+  // while exportBusHealth() reported healthy. Distinct from
+  // subscriber-queue-dropped (post-enqueue queue shed): the
+  // throttled shed never reaches the queue, so the two
+  // counters never double-count the same message. Same
+  // cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691/692/693/694/695/696/697/698/699/700/701/702:
+  // a total above zero warns and does not auto-clear, with
+  // no threshold, and it never fails: throttling behaved as
+  // configured — the warning is that a slow consumer forced
+  // it to shed. Detail carries the count only — never
+  // payloads or subscriber ids — and the live
+  // throttledSubscribers count is suggestion evidence, not
+  // graded itself. Read-only: throttle engage, bucket, and
+  // disengage semantics are unchanged.
+  const throttledMessages = input.throttledMessages;
+  if (throttledMessages === undefined) {
+    return {
+      name: 'throttled-messages',
+      status: 'pass',
+      detail:
+        'no throttled messages: no counters in this snapshot (it predates EB-703; live stats always carry them, zero when no adaptive publish-side throttling ever shed)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = throttledMessages;
+  if (total === 0) {
+    return {
+      name: 'throttled-messages',
+      status: 'pass',
+      detail:
+        'no throttled messages: 0 message(s) shed by adaptive publish-side throttling before enqueue since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'throttled-messages',
+    status: 'warn',
+    detail: `throttled messages since start: ${total} message(s) shed by adaptive publish-side throttling before enqueue because a slow subscriber queue was over its high-water mark — those messages never reached the queue and surface as sequence gaps, this shed is distinct from subscriber-queue-dropped (post-enqueue queue shed) so the two do not double-count, and the counter does not auto-clear when throttling disengages`,
+    suggestion:
+      'check slow consumers whose queues cross the high-water mark and whether their throttle bounds still match drain speed, tuning via setThrottle if the shed is unintended (or speed up / scale the consumer); compare getStats().throttledSubscribers for how many subscribers are throttled right now and getStats().throttledMessages over time — the counter is cumulative and does not auto-clear',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -3805,6 +3873,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkDeprecatedSchemaPublishes(input),
     checkDeadLetteredMessages(input),
     checkTopicRateLimited(input),
+    checkThrottledMessages(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

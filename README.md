@@ -8650,6 +8650,21 @@ Checks, in order:
   via `setTopicRateLimit`, and comparing
   `getStats().rateLimitedMessages` and the per-topic
   `rateLimitedMessages` rows over time.
+- `throttled-messages` — adaptive publish-side throttling
+  shed: messages shed before enqueue because an opt-in
+  throttled subscriber's queue was over its high-water mark
+  (`SubscribeOptions.throttle`, `getStats().throttledMessages`).
+  Those messages never reached the queue and surface as
+  sequence gaps; the shed is distinct from
+  `subscriber-queue-dropped` (post-enqueue queue shed), so the
+  two do not double-count. Any total since start warns,
+  cumulative, with no threshold and never a failure; a zero
+  total passes, and the detail carries the count only —
+  never payloads or subscriber ids. The suggestion points at
+  slow consumers and tuning their throttle bounds via
+  `setThrottle`, and comparing the live
+  `getStats().throttledSubscribers` count and
+  `getStats().throttledMessages` over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

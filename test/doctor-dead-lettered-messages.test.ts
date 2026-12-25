@@ -116,7 +116,7 @@ test('coexists with dead-letter-backlog without interference', () => {
 test('the check sits after deprecated-schema-publishes in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 56);
+  assert.equal(names.length, 57);
   assert.equal(
     names.indexOf('dead-lettered-messages'),
     names.indexOf('deprecated-schema-publishes') + 1,
@@ -126,8 +126,12 @@ test('the check sits after deprecated-schema-publishes in the fixed order', () =
     names.indexOf('dead-lettered-messages') + 1,
   );
   assert.equal(
-    names.indexOf('outbox-relay-lag'),
+    names.indexOf('throttled-messages'),
     names.indexOf('topic-rate-limited') + 1,
+  );
+  assert.equal(
+    names.indexOf('outbox-relay-lag'),
+    names.indexOf('throttled-messages') + 1,
   );
 });
 

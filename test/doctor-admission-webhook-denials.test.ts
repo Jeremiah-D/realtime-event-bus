@@ -198,7 +198,7 @@ test('detail and suggestion never carry a URL, and huge counts still only warn',
 test('the check sits after outbox-relay-lag in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 56);
+  assert.equal(names.length, 57);
   assert.equal(
     names.indexOf('admission-webhook-denials'),
     names.indexOf('outbox-relay-lag') + 1,

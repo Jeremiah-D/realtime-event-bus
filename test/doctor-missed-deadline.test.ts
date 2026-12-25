@@ -119,7 +119,7 @@ test('coexists with hot-key-shed without interference', () => {
 test('the check sits after hot-key-shed in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 56);
+  assert.equal(names.length, 57);
   assert.equal(
     names.indexOf('missed-deadline'),
     names.indexOf('hot-key-shed') + 1,
