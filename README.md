@@ -8759,6 +8759,26 @@ Checks, in order:
   listed topics or revisiting the `setTopicMaxPayloadBytes`
   cap, and comparing `getStats().payloadRejectedBytes` and
   the per-topic `payloadRejectedBytes` rows over time.
+- `credit-exhausted-subscribers` — subscribers currently out
+  of delivery credit (`grantCredits`, EB-117;
+  `getStats().creditExhaustedSubscribers`): the balance
+  reached zero through deliveries, so further delivery is
+  held while the backlog stays queued under the normal
+  backpressure policy — the hold itself sheds nothing, like
+  the other operator holds (`paused-topics`,
+  `maintenance-mode`, `paused-groups`) — so any exhausted
+  subscriber warns, graded on the live count with no
+  threshold and never a failure, and it self-clears as soon
+  as credit is granted again (a live condition, not a
+  cumulative total). Subscribers never granted credit are
+  unlimited and never counted; a zero or absent count
+  passes, and the detail carries the count only — never
+  subscriber ids, patterns, or payloads. The suggestion
+  points at `grantCredits` when the hold is no longer
+  intended, and comparing
+  `getStats().creditExhaustedSubscribers` plus whether an
+  `onCreditExhausted` callback is installed (without one
+  the exhaustion is silent) when it is.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

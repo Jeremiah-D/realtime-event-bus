@@ -126,14 +126,14 @@ test('coexists with subscriber-queue-dropped without interference', () => {
 test('the check sits after topic-rate-limited in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 62);
+  assert.equal(names.length, 63);
   assert.equal(
     names.indexOf('throttled-messages'),
     names.indexOf('topic-rate-limited') + 1,
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('throttled-messages') + 6,
+    names.indexOf('throttled-messages') + 7,
   );
 });
 

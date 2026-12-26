@@ -83038,6 +83038,10 @@ export class EventBus {
           .filter((row) => row.payloadRejectedBytes > 0)
           .map((row) => ({ topic: row.topic, bytes: row.payloadRejectedBytes })),
       },
+      // EB-709: live credit-exhausted subscriber count only —
+      // subscriber ids, patterns, and payloads never enter
+      // the snapshot.
+      creditExhaustedSubscribers: { count: stats.creditExhaustedSubscribers },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

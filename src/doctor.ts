@@ -937,6 +937,26 @@ export interface DoctorInput {
     byTopic: Array<{ topic: string; bytes: number }>;
   };
   /**
+   * Subscribers currently out of delivery credit (EB-709),
+   * copied from `getStats().creditExhaustedSubscribers`: a
+   * credit-based flow-control subscriber (`grantCredits`,
+   * EB-117) whose balance reached zero through deliveries, so
+   * further delivery is held while its backlog stays queued
+   * under its normal backpressure policy. Live grading, not
+   * cumulative: the check warns while any subscriber sits
+   * exhausted and self-clears as soon as credit is granted
+   * again — unlike the cumulative shed/rejection totals, a
+   * re-grant removes the condition itself, not just its
+   * cause. Subscribers never granted credit are unlimited
+   * and never counted. Live stats always carry the count
+   * (zero when no subscriber is exhausted), so absent means
+   * only an old snapshot. Count only: never subscriber ids,
+   * patterns, or payloads. The pacing live counts
+   * (`shapedSubscribers`, `rampingSubscribers`) are not
+   * graded here.
+   */
+  creditExhaustedSubscribers?: { count: number };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -4037,6 +4057,56 @@ function checkPayloadRejectedBytes(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkCreditExhaustedSubscribers(input: DoctorInput): HealthCheck {
+  // EB-709: credit-based flow control (grantCredits, EB-117)
+  // holds delivery once a subscriber's balance reaches zero,
+  // counted live in getStats().creditExhaustedSubscribers.
+  // The doctor already graded the other operator holds —
+  // paused-topics (EB-625), maintenance-mode (EB-638),
+  // paused-groups (EB-706) — but not this one: a subscriber
+  // whose credit nobody re-grants keeps its backlog queued
+  // and growing toward backpressure shed while
+  // exportBusHealth() reports healthy, and with no
+  // onCreditExhausted callback installed (EB-438) the hold
+  // is completely silent. Live-state grading like
+  // paused-groups, not cumulative: the hold itself sheds
+  // nothing, so any exhausted subscriber warns and never
+  // fails, and granting credit again self-clears the check
+  // because it removes the condition itself. Detail carries
+  // the live count only — never subscriber ids, patterns,
+  // or payloads. Read-only: credit balance, hold, and
+  // callback semantics are unchanged, the pacing live counts
+  // (shapedSubscribers, rampingSubscribers) are not graded,
+  // and no audit action is added.
+  const creditExhausted = input.creditExhaustedSubscribers;
+  if (creditExhausted === undefined) {
+    return {
+      name: 'credit-exhausted-subscribers',
+      status: 'pass',
+      detail:
+        'no credit-exhausted subscribers: no counters in this snapshot (it predates EB-709; live stats always carry them, zero when no subscriber is out of delivery credit)',
+      suggestion: 'none',
+    };
+  }
+  const { count } = creditExhausted;
+  if (count === 0) {
+    return {
+      name: 'credit-exhausted-subscribers',
+      status: 'pass',
+      detail:
+        'no credit-exhausted subscribers: 0 subscriber(s) currently out of delivery credit',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'credit-exhausted-subscribers',
+    status: 'warn',
+    detail: `${count} subscriber(s) currently out of delivery credit: their credit balance reached zero through deliveries, so further delivery is held while their backlog stays queued under their normal backpressure policy — the hold itself sheds nothing, but the backlog only grows until credit is granted again; this is a live count, so re-granting credit clears it (unlike the cumulative shed totals)`,
+    suggestion:
+      'grantCredits the exhausted subscriber(s) more credit if the hold is no longer intended, or confirm the hold is intended and watch their backlog growth before it reaches backpressure shed; compare getStats().creditExhaustedSubscribers and check whether an onCreditExhausted callback is installed, since without one the exhaustion is silent',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -4241,6 +4311,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkPausedGroups(input),
     checkShadowDroppedMessages(input),
     checkPayloadRejectedBytes(input),
+    checkCreditExhaustedSubscribers(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

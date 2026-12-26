@@ -145,7 +145,7 @@ test('a single rejection already warns (no threshold, never fail)', () => {
 test('the check sits after project-errors in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 62);
+  assert.equal(names.length, 63);
   assert.equal(
     names.indexOf('lineage-cycle-rejections'),
     names.indexOf('project-errors') + 1,

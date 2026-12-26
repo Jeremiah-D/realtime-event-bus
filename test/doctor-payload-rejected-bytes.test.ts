@@ -177,14 +177,14 @@ test('zero-byte rows are filtered and an empty topic list adds no suffix', () =>
 test('the check sits after shadow-dropped-messages in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 62);
+  assert.equal(names.length, 63);
   assert.equal(
     names.indexOf('payload-rejected-bytes'),
     names.indexOf('shadow-dropped-messages') + 1,
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('payload-rejected-bytes') + 1,
+    names.indexOf('payload-rejected-bytes') + 2,
   );
 });
 
