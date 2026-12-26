@@ -148,14 +148,14 @@ test('coexists with late-messages without interference', () => {
 test('the check sits after late-messages in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 60);
+  assert.equal(names.length, 61);
   assert.equal(
     names.indexOf('stream-join-dropped'),
     names.indexOf('late-messages') + 1,
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('stream-join-dropped') + 12,
+    names.indexOf('stream-join-dropped') + 13,
   );
 });
 

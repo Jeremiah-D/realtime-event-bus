@@ -144,7 +144,7 @@ test('a single error already warns (no threshold, never fail)', () => {
 test('the check sits after transform-errors in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 60);
+  assert.equal(names.length, 61);
   assert.equal(names.indexOf('project-errors'), names.indexOf('transform-errors') + 1);
   assert.equal(names.indexOf('lineage-cycle-rejections'), names.indexOf('project-errors') + 1);
 });

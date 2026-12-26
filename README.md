@@ -8724,6 +8724,23 @@ Checks, in order:
   pause is no longer intended, and comparing
   `getStats().pausedGroups` and `getStats().groupLag` for
   the held groups' backlog growth when it is.
+- `shadow-dropped-messages` — mirrored copies shed by shadow
+  subscribers' independent backpressure queues (EB-63;
+  `getStats().shadowDroppedMessages`): a saturated shadow
+  sheds only its own copy of production traffic, so no
+  production delivery is lost — `subscriber-queue-dropped`
+  grades production queue shed separately and the two do not
+  double-count — but the new-handler validation sample is
+  systematically missing those messages, and the shed stays
+  visible after the shadow queue drains. Any total since
+  start warns, cumulative, with no threshold and never a
+  failure; a zero total passes, and the detail carries the
+  count only — never subscriber ids, topic names, or
+  payloads. The suggestion points at the shadow queue's
+  `queueSize` / `dropPolicy` (`ShadowSubscribeOptions` at
+  subscribe time, or the bus default via `setDefaultShadow`),
+  and comparing the live `getStats().shadows` per-shadow rows
+  and `getStats().shadowDroppedMessages` over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

@@ -682,9 +682,10 @@ export interface DoctorInput {
    * Live stats always carry both (zero when no subscriber
    * queue ever shed or refused a message), so absent means
    * only an old snapshot. Counts only: never subscriber ids,
-   * topic names, or payloads. Shadow-queue sheds
-   * (`shadowDroppedMessages`) and per-lane drops are not
-   * graded here, to avoid double counting.
+   * topic names, or payloads. Shadow-queue sheds are graded
+   * separately by `shadow-dropped-messages` (EB-707) and
+   * per-lane drops are not graded here, to avoid double
+   * counting.
    */
   subscriberQueueDropped?: { total: number; blockedTotal: number };
   /**
@@ -888,6 +889,28 @@ export interface DoctorInput {
    * graded themselves.
    */
   pausedGroups?: string[];
+  /**
+   * Mirrored copies shed by shadow subscribers' independent
+   * backpressure queues (EB-707), copied from
+   * `getStats().shadowDroppedMessages`: a shadow subscription
+   * (EB-63) receives a full copy of production traffic in its
+   * own queue for new-handler validation, and a saturated
+   * shadow sheds only its own copy per its own drop policy.
+   * The shed copies are not lost production deliveries —
+   * `subscriber-queue-dropped` (EB-696) grades production
+   * queue shed separately, so the two never double-count —
+   * but the validation sample is systematically missing them,
+   * and once the shadow queue drains no live signal remains.
+   * Grading looks at the cumulative total only; it does not
+   * auto-clear when shadow queues drain. Live stats always
+   * carry the total (zero when no shadow queue ever shed), so
+   * absent means only an old snapshot. Count only: never
+   * subscriber ids, topic names, or payloads. The live
+   * per-shadow `getStats().shadows` rows are evidence for the
+   * suggestion, not graded themselves; `shadowedMessages`
+   * itself is not graded.
+   */
+  shadowDroppedMessages?: { total: number };
   /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
@@ -3308,8 +3331,8 @@ function checkSubscriberQueueDropped(input: DoctorInput): HealthCheck {
   // inside the total, never added again. Counts only —
   // never subscriber ids, topic names, or payloads.
   // Read-only: backpressure drop/block semantics are
-  // unchanged, and shadowDroppedMessages and lanes.dropped
-  // are not graded.
+  // unchanged; shadowDroppedMessages is graded separately
+  // (EB-707) and lanes.dropped is not graded.
   const subscriberQueueDropped = input.subscriberQueueDropped;
   if (subscriberQueueDropped === undefined) {
     return {
@@ -3871,6 +3894,60 @@ function checkPausedGroups(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkShadowDroppedMessages(input: DoctorInput): HealthCheck {
+  // EB-707: a shadow subscription (EB-63) mirrors production
+  // traffic into its own independent backpressure queue for
+  // new-handler validation, and a saturated shadow sheds only
+  // its own copy per its own drop policy, counted in the
+  // cumulative getStats().shadowDroppedMessages. EB-696
+  // deliberately excluded it from subscriber-queue-dropped to
+  // avoid double counting, but nothing graded it either: a
+  // shadow queue shedding through a whole validation run left
+  // exportBusHealth() healthy while the validation sample was
+  // systematically missing messages, and once the queue
+  // drained no live signal remained. Same cumulative family as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691/692/693/694/695/696/697/698/699/700/701/702/703/704/705:
+  // a total above zero warns and does not auto-clear, with no
+  // threshold, and it never fails: production delivery itself
+  // was not lost and the shadow queue behaved as configured —
+  // the warning is that the validation sample has holes.
+  // subscriber-queue-dropped grades production queue shed
+  // separately, so the two never double-count. Detail carries
+  // the count only — never subscriber ids, topic names, or
+  // payloads — and the live per-shadow getStats().shadows rows
+  // are suggestion evidence, not graded themselves. Read-only:
+  // shadow backpressure/drop semantics are unchanged,
+  // shadowedMessages itself is not graded, and no Prometheus
+  // series is added.
+  const shadowDropped = input.shadowDroppedMessages;
+  if (shadowDropped === undefined) {
+    return {
+      name: 'shadow-dropped-messages',
+      status: 'pass',
+      detail:
+        'no shadow-dropped messages: no counters in this snapshot (it predates EB-707; live stats always carry them, zero when no shadow queue ever shed a mirrored copy)',
+      suggestion: 'none',
+    };
+  }
+  const { total } = shadowDropped;
+  if (total === 0) {
+    return {
+      name: 'shadow-dropped-messages',
+      status: 'pass',
+      detail:
+        'no shadow-dropped messages: 0 mirrored message(s) shed by shadow subscriber queues since start',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'shadow-dropped-messages',
+    status: 'warn',
+    detail: `shadow-dropped messages since start: ${total} mirrored message(s) shed by shadow subscriber backpressure queues — each is a production-traffic copy a shadow subscriber never received, so the new-handler validation sample is systematically missing those messages; production delivery itself was not lost, subscriber-queue-dropped grades production queue shed separately so the two do not double-count, and the counter does not auto-clear when the shadow queues drain`,
+    suggestion:
+      'inspect the shadow subscriber(s) behind the saturated mirror queue(s) and raise the shadow queueSize or revisit its dropPolicy (ShadowSubscribeOptions at subscribe time, or the bus default via setDefaultShadow) if the shed is unintended; compare getStats().shadows per-shadow rows (shadowed/dropped) and getStats().shadowDroppedMessages over time — the counter is cumulative and does not auto-clear',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -4073,6 +4150,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkLagSloBreaches(input),
     checkSloMisses(input),
     checkPausedGroups(input),
+    checkShadowDroppedMessages(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

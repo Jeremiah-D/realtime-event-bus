@@ -83023,6 +83023,10 @@ export class EventBus {
       // EB-706: live operator-paused groupIds only — member
       // ids, patterns, and payloads never enter the snapshot.
       pausedGroups: stats.pausedGroups,
+      // EB-707: cumulative shadow-queue shed total only — no
+      // per-shadow rows are carried, and subscriber ids,
+      // topic names, and payloads never enter the snapshot.
+      shadowDroppedMessages: { total: stats.shadowDroppedMessages },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,
