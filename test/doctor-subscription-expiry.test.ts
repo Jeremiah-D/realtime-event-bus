@@ -144,7 +144,7 @@ test('coexists with publish-rate-limited without interference', () => {
 test('the check sits after publish-rate-limited in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 61);
+  assert.equal(names.length, 62);
   assert.equal(
     names.indexOf('subscription-expiry'),
     names.indexOf('publish-rate-limited') + 1,

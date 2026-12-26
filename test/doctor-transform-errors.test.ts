@@ -115,7 +115,7 @@ test('a single error already warns (no threshold, never fail)', () => {
 test('the check sits after authz-denied in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 61);
+  assert.equal(names.length, 62);
   assert.equal(names.indexOf('transform-errors'), names.indexOf('authz-denied') + 1);
   assert.equal(names.indexOf('project-errors'), names.indexOf('transform-errors') + 1);
 });

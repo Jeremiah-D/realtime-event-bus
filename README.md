@@ -8741,6 +8741,24 @@ Checks, in order:
   subscribe time, or the bus default via `setDefaultShadow`),
   and comparing the live `getStats().shadows` per-shadow rows
   and `getStats().shadowDroppedMessages` over time.
+- `payload-rejected-bytes` — publish payload bytes rejected
+  at admission by per-topic payload-size caps
+  (`setTopicMaxPayloadBytes`, EB-120;
+  `getStats().payloadRejectedBytes`): the sum of the JSON
+  UTF-8 byte sizes of every refused publish — a byte total,
+  not a message count. Each rejected publish was never
+  admitted: it consumed no sequence number and was never
+  delivered, so subscribers see no gap, and the shed stays
+  visible after producers slim down. Any total since start
+  warns, cumulative, with no threshold and never a failure;
+  a zero total passes, and the detail carries the total
+  bytes plus the worst topics (truncated to five) — topic
+  names and byte counts only, never payloads. The shared
+  `rejectedMessages` admission total is not graded here. The
+  suggestion points at slimming the producer payloads on the
+  listed topics or revisiting the `setTopicMaxPayloadBytes`
+  cap, and comparing `getStats().payloadRejectedBytes` and
+  the per-topic `payloadRejectedBytes` rows over time.
 - `outbox-relay-lag` — the transactional outbox relay (EB-102)
   warns when pending records' oldest age exceeds
   `outboxLagWarnMs` (default 30000): a climbing lag with a stuck

@@ -132,7 +132,7 @@ test('all three counters together warn with exact detail (sent does not clear it
 test('the check sits after otlp-export-failures in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 61);
+  assert.equal(names.length, 62);
   assert.equal(
     names.indexOf('ops-alert-failures'),
     names.indexOf('otlp-export-failures') + 1,

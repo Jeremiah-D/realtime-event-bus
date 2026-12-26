@@ -83027,6 +83027,17 @@ export class EventBus {
       // per-shadow rows are carried, and subscriber ids,
       // topic names, and payloads never enter the snapshot.
       shadowDroppedMessages: { total: stats.shadowDroppedMessages },
+      // EB-708: cumulative payload-size-cap rejected byte
+      // total plus per-topic rows (only topics that ever had
+      // a publish rejected by the cap) — topic names and byte
+      // counts only, payloads and publisher identities never
+      // enter the snapshot.
+      payloadRejectedBytes: {
+        totalBytes: stats.payloadRejectedBytes,
+        byTopic: stats.topics
+          .filter((row) => row.payloadRejectedBytes > 0)
+          .map((row) => ({ topic: row.topic, bytes: row.payloadRejectedBytes })),
+      },
       outbox: {
         pending: stats.outboxPending,
         lagMs: stats.outboxLagMs,

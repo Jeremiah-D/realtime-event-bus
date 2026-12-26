@@ -912,6 +912,31 @@ export interface DoctorInput {
    */
   shadowDroppedMessages?: { total: number };
   /**
+   * Publish payload bytes rejected by per-topic payload-size
+   * caps (EB-708), copied from `getStats().payloadRejectedBytes`
+   * and the per-topic `TopicStats.payloadRejectedBytes` rows:
+   * the sum of the JSON UTF-8 byte sizes of every publish the
+   * `setTopicMaxPayloadBytes` admission gate refused. This is a
+   * byte total, not a message count — one huge rejected payload
+   * moves it more than many small ones — and each rejected
+   * publish was never admitted: it consumed no sequence number
+   * and was never delivered, so subscribers see no gap and no
+   * other live signal remains once producers slim down.
+   * Grading looks at the cumulative byte total only; it does
+   * not auto-clear when payloads shrink or the cap is raised.
+   * Live stats always carry them (zero / no rows when no
+   * publish was ever rejected by a payload-size cap), so absent
+   * means only an old snapshot. Topic names and byte counts
+   * only: never payloads or publisher identities. The shared
+   * `rejectedMessages` admission total is not graded here, and
+   * message-size-cap (`setTopicMaxMessageBytes`) rejections do
+   * not move this counter.
+   */
+  payloadRejectedBytes?: {
+    totalBytes: number;
+    byTopic: Array<{ topic: string; bytes: number }>;
+  };
+  /**
    * Transactional outbox relay state (EB-645), copied from the
    * `getStats()` outbox fields. Live stats always carry them (all
    * zero when no relay is attached), so absent means only an old
@@ -3948,6 +3973,70 @@ function checkShadowDroppedMessages(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkPayloadRejectedBytes(input: DoctorInput): HealthCheck {
+  // EB-708: a publish over its topic's payload-size cap
+  // (setTopicMaxPayloadBytes, EB-120) is refused at admission
+  // and its JSON UTF-8 byte size is summed into the cumulative
+  // getStats().payloadRejectedBytes / per-topic
+  // TopicStats.payloadRejectedBytes, but no check graded it:
+  // producers persistently sending oversized payloads lose
+  // every such publish — never admitted, no sequence number
+  // consumed, never delivered, invisible to gap detection —
+  // while exportBusHealth() reports healthy, and once they
+  // slim down no live signal remains. Same cumulative family
+  // as
+  // EB-646/649/651/652/656/658/662/665/668/672/675/677/679/680/681/682/683/684/685/686/687/688/689/690/691/692/693/694/695/696/697/698/699/700/701/702/703/704/705/707:
+  // a byte total above zero warns and does not auto-clear,
+  // with no threshold, and it never fails: the cap behaved as
+  // configured — the warning is that producer traffic is
+  // being shed at admission. The total is bytes, not a
+  // message count, stated in the detail so it is not read as
+  // a rejection count; the shared rejectedMessages admission
+  // total is deliberately not graded here. Detail lists the
+  // worst topics first, truncated like
+  // checkTtlExpiredMessages. Topic names and byte counts only
+  // — never payloads or publisher identities. Read-only:
+  // payload-cap admission semantics are unchanged, no
+  // per-publisher rows are invented, and no Prometheus series
+  // is added.
+  const payloadRejected = input.payloadRejectedBytes;
+  if (payloadRejected === undefined) {
+    return {
+      name: 'payload-rejected-bytes',
+      status: 'pass',
+      detail:
+        'no payload-rejected bytes: no counters in this snapshot (it predates EB-708; live stats always carry them, zero when no publish was ever rejected by a per-topic payload-size cap)',
+      suggestion: 'none',
+    };
+  }
+  const { totalBytes } = payloadRejected;
+  if (totalBytes === 0) {
+    return {
+      name: 'payload-rejected-bytes',
+      status: 'pass',
+      detail:
+        'no payload-rejected bytes: 0 byte(s) of publish payload rejected by per-topic payload-size caps since start',
+      suggestion: 'none',
+    };
+  }
+  const byTopic = payloadRejected.byTopic
+    .filter((row) => row.bytes > 0)
+    .sort((a, b) => b.bytes - a.bytes || a.topic.localeCompare(b.topic));
+  const shown = byTopic.slice(0, 5);
+  const parts = shown.map((row) => `topic "${row.topic}": ${row.bytes} byte(s)`);
+  const topicDetail =
+    parts.length === 0
+      ? ''
+      : `${byTopic.length > shown.length ? ` (showing ${shown.length} of ${byTopic.length} topic(s))` : ''}: ${parts.join('; ')}`;
+  return {
+    name: 'payload-rejected-bytes',
+    status: 'warn',
+    detail: `payload-rejected bytes since start: ${totalBytes} byte(s) of publish payload rejected at admission by per-topic payload-size caps (setTopicMaxPayloadBytes) — this is a byte total (the JSON UTF-8 sizes of the rejected payloads), not a message count, and each rejected publish was never admitted: it consumed no sequence number and was never delivered; the counter does not auto-clear when producers slim down or the cap is raised${topicDetail}`,
+    suggestion:
+      'slim the producer payloads on the listed topics (drop or compress the oversized fields) or revisit the setTopicMaxPayloadBytes cap if the limit sits below legitimate payload sizes; the counter is cumulative and does not auto-clear — and compare getStats().payloadRejectedBytes and the per-topic payloadRejectedBytes rows',
+  };
+}
+
 function checkOutboxRelayLag(
   input: DoctorInput,
   opts: Required<Pick<DoctorOptions, 'outboxLagWarnMs'>>,
@@ -4151,6 +4240,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkSloMisses(input),
     checkPausedGroups(input),
     checkShadowDroppedMessages(input),
+    checkPayloadRejectedBytes(input),
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),

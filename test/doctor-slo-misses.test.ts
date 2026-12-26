@@ -136,14 +136,14 @@ test('coexists with slow-subscribers without double-counting', () => {
 test('the check sits after lag-slo-breaches in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 61);
+  assert.equal(names.length, 62);
   assert.equal(
     names.indexOf('slo-misses'),
     names.indexOf('lag-slo-breaches') + 1,
   );
   assert.equal(
     names.indexOf('outbox-relay-lag'),
-    names.indexOf('slo-misses') + 3,
+    names.indexOf('slo-misses') + 4,
   );
 });
 
