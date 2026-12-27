@@ -8838,6 +8838,29 @@ Checks, in order:
   factories), and the suggestion points at startup re-registration
   reconciled against the `durableLogDir` recovery inventory.
 
+- `slow-handler-invocations` — slow-handler offload
+  (`SubscribeOptions.slowHandler`, EB-191) warns when any handler
+  invocation since start synchronously exceeded its subscriber's
+  slow-handler threshold (default 100ms;
+  `getStats().slowHandlers`): each such invocation blocked the
+  event loop for its full handler run before the rest of its
+  drain moved to a macrotask (no messages are dropped by the
+  offload; the remaining messages keep their order and are
+  delivered on the continuation), and without an
+  `onSlowHandler` callback that repeated blocking is otherwise
+  silent — metrics/OTLP carry only the `lastMs` gauge, and
+  `slow-subscribers` grades queue-dwell p99 (time messages spent
+  waiting in queue), not a handler's own synchronous blocking,
+  so the two do not double-count. Cumulative, never a failure,
+  does not clear when handlers speed up again, and `lastMs` is
+  evidence only, never graded on its own; the report carries
+  counters only — never subscriber ids, patterns, or
+  payloads. The suggestion points at locating the synchronously
+  blocking handler(s) (via `onSlowHandler` attribution),
+  splitting the synchronous work or making it asynchronous, and
+  reviewing the thresholds via `setSlowHandler` /
+  `setDefaultSlowHandler`.
+
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is
 reused from the module that owns it.

@@ -83074,6 +83074,12 @@ export class EventBus {
           .map((job) => ({ id: job.id, topic: job.topic, cron: job.cron }));
         return { count: rows.length, rows };
       })(),
+      // EB-712: slow-handler counters only — subscriber ids,
+      // patterns, and payloads never enter the snapshot.
+      slowHandlers: {
+        count: stats.slowHandlers.count,
+        lastMs: stats.slowHandlers.lastMs,
+      },
       otlpExport: {
         spans:
           stats.otlp === undefined

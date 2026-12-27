@@ -1018,6 +1018,25 @@ export interface DoctorInput {
     count: number;
     rows: Array<{ id: string; topic: string; cron: string }>;
   };
+  /**
+   * Slow-handler synchronous-blocking invocations (EB-712),
+   * copied from `getStats().slowHandlers` (EB-191): `count` is
+   * the cumulative number of handler invocations whose
+   * synchronous execution exceeded their subscriber's
+   * slow-handler threshold (default 100ms), each moving the
+   * rest of its drain to a macrotask; `lastMs` is the most
+   * recent such invocation's elapsed time, evidence only and
+   * never graded on its own. Cumulative since start, so once
+   * `count` is above zero the check warns and does not clear
+   * when handlers speed up again — and without an
+   * `onSlowHandler` callback the repeated event-loop blocking
+   * is otherwise silent (`slow-subscribers` grades queue-dwell
+   * p99, not a handler's own synchronous execution). Live stats
+   * always carry both (all zero when none has fired), so absent
+   * means only an old snapshot. Counts only: never subscriber
+   * ids, patterns, or payloads.
+   */
+  slowHandlers?: { count: number; lastMs: number };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -4377,6 +4396,51 @@ function checkDormantRecurringJobs(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkSlowHandlerInvocations(input: DoctorInput): HealthCheck {
+  // EB-712: slow-handler offload (EB-191) counts handler
+  // invocations whose synchronous execution exceeded their
+  // subscriber's threshold (default 100ms) cumulatively in
+  // getStats().slowHandlers, but the doctor never graded them
+  // and metrics/OTLP carry only the lastMs gauge — without an
+  // onSlowHandler callback, an event loop repeatedly blocked
+  // by synchronous handlers was completely silent while
+  // exportBusHealth() reported healthy (slow-subscribers only
+  // grades queue-dwell p99, not the handler's own synchronous
+  // blocking). Cumulative family (EB-703/707): count above zero
+  // warns, never fails, and does not clear when handlers speed
+  // up again; lastMs is evidence only and never graded on its
+  // own. Counts only — never subscriber ids, patterns, or
+  // payloads. Read-only: slow-handler threshold / offload
+  // semantics are unchanged and no Prometheus count series is
+  // added.
+  const slowHandlers = input.slowHandlers;
+  if (slowHandlers === undefined) {
+    return {
+      name: 'slow-handler-invocations',
+      status: 'pass',
+      detail:
+        'no slow-handler synchronous-blocking invocations: no counters in this snapshot (it predates EB-712; live stats always carry them, all zero when no handler invocation has exceeded its slow-handler threshold)',
+      suggestion: 'none',
+    };
+  }
+  const { count, lastMs } = slowHandlers;
+  if (count === 0) {
+    return {
+      name: 'slow-handler-invocations',
+      status: 'pass',
+      detail: `no slow-handler synchronous-blocking invocations: 0 handler invocation(s) exceeded their slow-handler threshold since start (last ${fmt(lastMs)}ms is evidence only and is not graded on its own)`,
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'slow-handler-invocations',
+    status: 'warn',
+    detail: `slow-handler synchronous-blocking invocations since start: ${count} handler invocation(s) exceeded their slow-handler threshold (most recent ${fmt(lastMs)}ms) — each one blocked the event loop synchronously for its full handler run before the rest of its drain moved to a macrotask (no messages are dropped by the offload; the remaining messages keep their order and are delivered on the continuation), which is distinct from slow-subscribers queue-dwell p99: that grades time messages spent waiting in queue, not time a handler itself spent blocking synchronously; these are cumulative totals, so they do not clear when handlers speed up again`,
+    suggestion:
+      'locate the synchronously blocking handler(s) (install onSlowHandler to attribute them per subscriber) and split the synchronous work or make it asynchronous so one invocation cannot hold the event loop, and review the slow-handler thresholds via setSlowHandler / setDefaultSlowHandler against normal handler runtimes; compare getStats().slowHandlers over time — a flat total is history, a climbing one is ongoing',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -4454,6 +4518,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkPartitionCoverage(input),
     checkRpcTimeouts(input),
     checkDormantRecurringJobs(input),
+    checkSlowHandlerInvocations(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

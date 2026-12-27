@@ -124,12 +124,12 @@ test('more than five dormant rows list five and count the rest; still only warn'
   assert.match(result.detail, /; and 3 more$/);
 });
 
-test('the check sits last, after rpc-timeouts, in the fixed order', () => {
+test('the check sits after rpc-timeouts, before slow-handler-invocations, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 65);
+  assert.equal(names.length, 66);
   assert.equal(names.indexOf('dormant-recurring-jobs'), names.indexOf('rpc-timeouts') + 1);
-  assert.equal(names[names.length - 1], 'dormant-recurring-jobs');
+  assert.equal(names.indexOf('slow-handler-invocations'), names.indexOf('dormant-recurring-jobs') + 1);
 });
 
 test('a real durable restart degrades exportBusHealth until re-registration', async () => {
