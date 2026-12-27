@@ -130,12 +130,12 @@ test('discarded responses alone warn; large totals still only warn, never fail',
   assert.equal(check(many, 'rpc-timeouts').status, 'warn');
 });
 
-test('the check sits last, after partition-coverage, in the fixed order', () => {
+test('the check sits after partition-coverage, before dormant-recurring-jobs, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 64);
+  assert.equal(names.length, 65);
   assert.equal(names.indexOf('rpc-timeouts'), names.indexOf('partition-coverage') + 1);
-  assert.equal(names[names.length - 1], 'rpc-timeouts');
+  assert.equal(names.indexOf('dormant-recurring-jobs'), names.indexOf('rpc-timeouts') + 1);
 });
 
 test('a real requestResponse timeout degrades exportBusHealth', async () => {

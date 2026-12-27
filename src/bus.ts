@@ -83064,6 +83064,16 @@ export class EventBus {
         responses: stats.rpc.responses,
         pending: stats.rpc.pending,
       },
+      // EB-711: dormant (restart-rebuilt, timerless) recurring
+      // job rows only — id / topic / cron, never payloads or
+      // factories; paused jobs are deliberate holds and are
+      // excluded by the dormant filter.
+      dormantRecurringJobs: (() => {
+        const rows = stats.recurringJobs.jobs
+          .filter((job) => job.dormant === true)
+          .map((job) => ({ id: job.id, topic: job.topic, cron: job.cron }));
+        return { count: rows.length, rows };
+      })(),
       otlpExport: {
         spans:
           stats.otlp === undefined

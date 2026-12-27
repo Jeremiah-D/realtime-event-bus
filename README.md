@@ -8819,6 +8819,24 @@ Checks, in order:
   suggestion points at responder liveness/latency, `timeoutMs` /
   `setRpcDefaultTimeoutMs` versus responder p99, and duplicate
   responders.
+- `dormant-recurring-jobs` — recurring cron jobs
+  (`scheduleRecurring`) rebuilt from the durable log after a
+  restart warn while any entry is dormant
+  (`getStats().recurringJobs.jobs` rows flagged `dormant`): the
+  payload factory is in-process state and could not be restored,
+  so the entry has no timer and never fires — an application that
+  forgets to re-register its cron jobs at startup otherwise loses
+  them silently while the bus reports healthy, and
+  `cancelRecurringJob` returns `false` while `reviseRecurringJob` /
+  `setRecurringJobPaused` throw for dormant ids, so
+  re-registration is the only way back. Live grading, never a
+  failure, and it self-clears when the same (topic, cron) is
+  re-registered with `scheduleRecurring` (supersede); deliberately
+  paused jobs are operator holds and are never counted, and
+  error/trigger totals are not graded. The detail lists at most
+  five rows (id / topic / cron only — never payloads or
+  factories), and the suggestion points at startup re-registration
+  reconciled against the `durableLogDir` recovery inventory.
 
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is

@@ -154,7 +154,7 @@ test('coexists with subscription-expiry without interference', () => {
 test('the check sits after subscription-expiry in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 64);
+  assert.equal(names.length, 65);
   assert.equal(
     names.indexOf('unregistered-topic-publishes'),
     names.indexOf('subscription-expiry') + 1,

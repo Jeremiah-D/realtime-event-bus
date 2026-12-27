@@ -997,6 +997,27 @@ export interface DoctorInput {
     responses: number;
     pending: number;
   };
+  /**
+   * Dormant recurring jobs (EB-711), copied from
+   * `getStats().recurringJobs.jobs` rows flagged `dormant`:
+   * cron jobs rebuilt from the durable log after a restart
+   * whose payload factory (in-process state) could not be
+   * restored, so they have no timer and never fire until the
+   * application re-registers the same (topic, cron) with
+   * `scheduleRecurring`, which supersedes the dormant entry.
+   * Live grading, not cumulative: the check warns while any
+   * dormant entry exists and self-clears on re-registration.
+   * Paused jobs are deliberate operator holds and are never
+   * counted here; error/trigger counts are not graded. Live
+   * stats always carry the rows (empty when none are
+   * dormant), so absent means only an old snapshot. Rows
+   * carry id / topic / cron only — never payloads or
+   * factories.
+   */
+  dormantRecurringJobs?: {
+    count: number;
+    rows: Array<{ id: string; topic: string; cron: string }>;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -4306,6 +4327,56 @@ function checkRpcTimeouts(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkDormantRecurringJobs(input: DoctorInput): HealthCheck {
+  // EB-711: recurring cron jobs (scheduleRecurring) survive a
+  // restart only as dormant durable-log entries — the payload
+  // factory is in-process state, so the rebuilt entry has no
+  // timer and never fires. getStats().recurringJobs.jobs has
+  // always carried the dormant flag, but the doctor never
+  // graded it and assemble never wired it, so an application
+  // that forgot to re-register its cron jobs at startup lost
+  // them silently while exportBusHealth() reported healthy.
+  // Live family (EB-706/709): any dormant entry warns, never
+  // fails, and self-clears when the same (topic, cron) is
+  // re-registered (supersede). Paused jobs are deliberate
+  // holds and are not graded; error/trigger totals are not
+  // graded either. Rows carry id / topic / cron only (at most
+  // five listed) — never payloads or factories. Read-only:
+  // dormant rebuild / supersede / cancel semantics are
+  // unchanged and no cancel action surface is added.
+  const dormant = input.dormantRecurringJobs;
+  if (dormant === undefined) {
+    return {
+      name: 'dormant-recurring-jobs',
+      status: 'pass',
+      detail:
+        'no dormant recurring jobs: no rows in this snapshot (it predates EB-711; live stats always carry them, empty when no restart-rebuilt cron job is waiting for re-registration)',
+      suggestion: 'none',
+    };
+  }
+  if (dormant.count === 0) {
+    return {
+      name: 'dormant-recurring-jobs',
+      status: 'pass',
+      detail:
+        'no dormant recurring jobs: every recurring cron job is live or deliberately paused (paused jobs are operator holds and are not graded here)',
+      suggestion: 'none',
+    };
+  }
+  const listed = dormant.rows
+    .slice(0, 5)
+    .map((row) => `id "${row.id}" topic "${row.topic}" cron "${row.cron}"`);
+  const overflow =
+    dormant.count > listed.length ? `; and ${dormant.count - listed.length} more` : '';
+  return {
+    name: 'dormant-recurring-jobs',
+    status: 'warn',
+    detail: `${dormant.count} dormant recurring job(s) rebuilt from the durable log after a restart have no timer and will never fire — the payload factory is in-process state and could not be restored, and cancelRecurringJob returns false while reviseRecurringJob / setRecurringJobPaused throw for dormant ids, so re-registration is the only way back: ${listed.join('; ')}${overflow}`,
+    suggestion:
+      're-register each dormant job at startup with scheduleRecurring on the same (topic, cron) so it supersedes the dormant entry, and reconcile the startup registration list against the durableLogDir recovery inventory (getStats().recurringJobs.jobs) so no cron job is silently dropped across a restart',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -4382,6 +4453,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),
     checkRpcTimeouts(input),
+    checkDormantRecurringJobs(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'
