@@ -1037,6 +1037,39 @@ export interface DoctorInput {
    * ids, patterns, or payloads.
    */
   slowHandlers?: { count: number; lastMs: number };
+  /**
+   * Failed durable-log replay passes (EB-713), copied from
+   * `getStats().replayProgress` rows flagged `failed`: a resume
+   * replay (`resumeFromSeq` / `resumeFromTime`, EB-71) that
+   * aborted fail-closed part-way (for example a
+   * dictionary-compressed record whose dictionary is not
+   * registered, or a throwing content filter), leaving the
+   * subscriber with only part of its history. The state lives
+   * on the subscriber after the pass, and a throttled pass
+   * that fails in a later chunk has no caller left to rethrow
+   * to — without an `onReplayProgress` callback the abort is
+   * otherwise silent. Live grading, not cumulative: the check
+   * warns while any failed row exists and self-clears when
+   * that subscriber unsubscribes (its row goes with it).
+   * In-progress passes (`done` and `failed` both false) are a
+   * normal state and deliberately skipped records (content
+   * filter / TTL / sampling) are not failures; neither is
+   * graded. Live stats always carry the rows (empty when no
+   * pass has failed), so absent means only an old snapshot.
+   * Rows carry subscriber id / pattern / counts / error
+   * message only — never payloads.
+   */
+  replayFailures?: {
+    count: number;
+    rows: Array<{
+      subscriberId: string;
+      pattern: string;
+      total: number;
+      replayed: number;
+      skipped: number;
+      error?: string;
+    }>;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -4441,6 +4474,60 @@ function checkSlowHandlerInvocations(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkReplayFailures(input: DoctorInput): HealthCheck {
+  // EB-713: durable-log resume replay (EB-71) records each
+  // subscriber's latest pass in getStats().replayProgress,
+  // including a `failed` flag and error when the pass aborted
+  // fail-closed part-way (unregistered compression dictionary,
+  // throwing filter, corrupt record). The doctor never graded
+  // it and assemble never wired it, so a subscriber that
+  // received only part of its history still reported healthy —
+  // and a throttled pass failing in a later chunk has no
+  // caller to rethrow to, so without onReplayProgress the
+  // abort was completely silent. Live family (EB-706/709/711):
+  // any failed row warns, never fails, and self-clears when
+  // the subscriber unsubscribes and its row goes with it.
+  // In-progress passes and deliberately skipped records
+  // (filter / TTL / sampling) are not failures and are not
+  // graded. Rows carry id / pattern / counts / error only
+  // (at most five listed) — never payloads. Read-only:
+  // replay fail-closed / throttle / progress-callback
+  // semantics are unchanged and no Prometheus series is added.
+  const failures = input.replayFailures;
+  if (failures === undefined) {
+    return {
+      name: 'replay-failures',
+      status: 'pass',
+      detail:
+        'no failed durable-log replay passes: no rows in this snapshot (it predates EB-713; live stats always carry them, empty when no subscriber replay pass has aborted)',
+      suggestion: 'none',
+    };
+  }
+  if (failures.count === 0) {
+    return {
+      name: 'replay-failures',
+      status: 'pass',
+      detail:
+        'no failed durable-log replay passes: every tracked resume replay finished or is still running (in-progress passes and deliberately skipped records are not graded here)',
+      suggestion: 'none',
+    };
+  }
+  const listed = failures.rows.slice(0, 5).map((row) => {
+    const gap = Math.max(0, row.total - row.replayed - row.skipped);
+    const error = row.error === undefined ? '(no message recorded)' : row.error;
+    return `subscriber "${row.subscriberId}" pattern "${row.pattern}" replayed ${row.replayed} + skipped ${row.skipped} of ${row.total} (gap ${gap}) error "${error}"`;
+  });
+  const overflow =
+    failures.count > listed.length ? `; and ${failures.count - listed.length} more` : '';
+  return {
+    name: 'replay-failures',
+    status: 'warn',
+    detail: `${failures.count} subscriber(s) have a failed durable-log replay pass — the pass aborted fail-closed part-way, so each received only part of its history and the unreplayed remainder is a silent gap unless onReplayProgress was installed: ${listed.join('; ')}${overflow}`,
+    suggestion:
+      'fix the abort cause named in each error (for example register the missing compression dictionary, or repair the durable log or the filter that threw), then unsubscribe the affected subscriber and re-subscribe it with resumeFromSeq / resumeFromTime so a fresh replay pass replaces the failed row — or leave it unsubscribed if the history is no longer needed; confirm via getStats().replayProgress that no failed row remains',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -4519,6 +4606,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkRpcTimeouts(input),
     checkDormantRecurringJobs(input),
     checkSlowHandlerInvocations(input),
+    checkReplayFailures(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

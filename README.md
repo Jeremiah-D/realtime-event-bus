@@ -8860,6 +8860,27 @@ Checks, in order:
   splitting the synchronous work or making it asynchronous, and
   reviewing the thresholds via `setSlowHandler` /
   `setDefaultSlowHandler`.
+- `replay-failures` — durable-log resume replay
+  (`resumeFromSeq` / `resumeFromTime`, EB-71) warns while any
+  subscriber's latest replay pass is flagged `failed`
+  (`getStats().replayProgress`): the pass aborted fail-closed
+  part-way (for example a dictionary-compressed record whose
+  dictionary is not registered, or a throwing content filter),
+  so the subscriber received only part of its history and the
+  unreplayed remainder is a silent gap — a throttled pass that
+  fails in a later chunk has no caller left to rethrow to, so
+  without an `onReplayProgress` callback the abort is otherwise
+  invisible while the bus reports healthy. Live grading, never
+  a failure, and it self-clears when the affected subscriber
+  unsubscribes and its row goes with it; in-progress passes
+  and deliberately skipped records (content filter / TTL /
+  sampling) are not failures and are never counted. The
+  detail lists at most five rows (subscriber id / pattern /
+  replayed + skipped of total with the gap, and the error
+  message — never payloads), and the suggestion points at
+  fixing the abort cause, then unsubscribing and
+  re-subscribing with a resume cursor so a fresh pass
+  replaces the failed row.
 
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is

@@ -83080,6 +83080,22 @@ export class EventBus {
         count: stats.slowHandlers.count,
         lastMs: stats.slowHandlers.lastMs,
       },
+      // EB-713: failed durable-log replay rows only — id /
+      // pattern / counts / error, never payloads; in-progress
+      // and done rows are excluded by the failed filter.
+      replayFailures: (() => {
+        const rows = stats.replayProgress
+          .filter((row) => row.failed === true)
+          .map((row) => ({
+            subscriberId: row.subscriberId,
+            pattern: row.pattern,
+            total: row.total,
+            replayed: row.replayed,
+            skipped: row.skipped,
+            ...(row.error === undefined ? {} : { error: row.error }),
+          }));
+        return { count: rows.length, rows };
+      })(),
       otlpExport: {
         spans:
           stats.otlp === undefined

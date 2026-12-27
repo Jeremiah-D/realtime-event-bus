@@ -104,15 +104,15 @@ test('lastMs above zero with count zero does not warn (lastMs is evidence only)'
   assert.equal(result.suggestion, 'none');
 });
 
-test('the check sits last, after dormant-recurring-jobs, in the fixed order', () => {
+test('the check sits after dormant-recurring-jobs, before replay-failures, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 66);
+  assert.equal(names.length, 67);
   assert.equal(
     names.indexOf('slow-handler-invocations'),
     names.indexOf('dormant-recurring-jobs') + 1,
   );
-  assert.equal(names[names.length - 1], 'slow-handler-invocations');
+  assert.equal(names.indexOf('replay-failures'), names.indexOf('slow-handler-invocations') + 1);
 });
 
 test('a real slow handler degrades exportBusHealth', async () => {
