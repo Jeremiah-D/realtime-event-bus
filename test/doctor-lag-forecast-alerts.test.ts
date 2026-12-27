@@ -137,12 +137,12 @@ test('more than five alerted rows list five and count the rest; still only warn'
   assert.match(result.detail, /; and 3 more$/);
 });
 
-test('the check sits last, after replay-failures, in the fixed order', () => {
+test('the check sits after replay-failures, before inflight-saturation, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 68);
+  assert.equal(names.length, 69);
   assert.equal(names.indexOf('lag-forecast-alerts'), names.indexOf('replay-failures') + 1);
-  assert.equal(names[names.length - 1], 'lag-forecast-alerts');
+  assert.equal(names.indexOf('inflight-saturation'), names.indexOf('lag-forecast-alerts') + 1);
 });
 
 test('a growing queue sets the latch and degrades until it drains and self-clears', async () => {

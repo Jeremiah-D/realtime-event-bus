@@ -148,7 +148,7 @@ test('coexists with late-messages without interference', () => {
 test('the check sits after late-messages in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 68);
+  assert.equal(names.length, 69);
   assert.equal(
     names.indexOf('stream-join-dropped'),
     names.indexOf('late-messages') + 1,

@@ -1102,6 +1102,40 @@ export interface DoctorInput {
       confidence: number;
     }>;
   };
+  /**
+   * Saturated maxInflight subscribers (EB-715), copied from
+   * `getStats().inFlightUsage` rows where `inFlight` has
+   * reached `maxInflight`: the opt-in cap (EB-67) on
+   * simultaneously unsettled handler invocations is full, so
+   * drain stops taking new messages for that subscriber and
+   * further messages stay queued in FIFO order, never
+   * dropped, until a handler settles and a slot frees. The
+   * usage rows already existed in stats, but the doctor never
+   * graded saturation, so a subscriber wedged at its cap by
+   * slow (or never-settling) handlers still left the health
+   * report healthy while its backlog only grew. Live
+   * grading, not cumulative: the check warns while any
+   * subscriber sits at its cap and self-clears once handlers
+   * settle and slots free. Rows below their cap are not
+   * graded, and neither is `deliveryConcurrency` — that caps
+   * simultaneously *executing* handler invocations (execution
+   * concurrency, EB-159) and carries an always-present row
+   * per subscriber, so grading it would flag ordinary serial
+   * execution; this check grades unsettled-invocation
+   * saturation only. Live stats always carry the rows (empty
+   * when no subscriber is at its cap), so absent means only
+   * an old snapshot. Rows carry subscriber id / pattern /
+   * cap / unsettled count only — never payloads.
+   */
+  inflightSaturation?: {
+    count: number;
+    rows: Array<{
+      subscriberId: string;
+      pattern: string;
+      maxInflight: number;
+      inFlight: number;
+    }>;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -4620,6 +4654,65 @@ function checkLagForecastAlerts(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkInflightSaturation(input: DoctorInput): HealthCheck {
+  // EB-715: maxInflight (EB-67) caps simultaneously unsettled
+  // handler invocations per opt-in subscriber; once inFlight
+  // reaches the cap, drain stops taking new messages and they
+  // stay queued FIFO, never dropped, until a handler settles.
+  // getStats().inFlightUsage already carried the per-
+  // subscriber usage, but the doctor never graded saturation
+  // and assemble never wired it, so a subscriber wedged at
+  // its cap by slow handlers left exportBusHealth() healthy
+  // while its backlog only grew. Live family
+  // (EB-706/709/711/713/714): any saturated subscriber warns,
+  // never fails — saturation itself drops nothing — and
+  // self-clears once handlers settle and slots free. Rows
+  // below their cap are not graded, and deliveryConcurrency
+  // saturation is deliberately not graded either: that caps
+  // simultaneously executing invocations (execution
+  // concurrency, EB-159) with an always-present row per
+  // subscriber, so it would flag ordinary serial execution.
+  // Rows carry id / pattern / cap / unsettled count only (at
+  // most five listed) — never payloads. Read-only: maxInflight
+  // take/settle semantics are unchanged and no Prometheus
+  // series is added.
+  const saturation = input.inflightSaturation;
+  if (saturation === undefined) {
+    return {
+      name: 'inflight-saturation',
+      status: 'pass',
+      detail:
+        'no inflight saturation: no rows in this snapshot (it predates EB-715; live stats always carry them, empty when no maxInflight subscriber is at its cap)',
+      suggestion: 'none',
+    };
+  }
+  const saturated = saturation.rows.filter((row) => row.inFlight >= row.maxInflight);
+  if (saturation.count === 0 || saturated.length === 0) {
+    return {
+      name: 'inflight-saturation',
+      status: 'pass',
+      detail:
+        'no inflight saturation: no maxInflight subscriber is at its cap (rows below their cap are not graded here, and deliveryConcurrency execution-concurrency rows are not graded here either)',
+      suggestion: 'none',
+    };
+  }
+  const listed = saturated
+    .slice(0, 5)
+    .map(
+      (row) =>
+        `subscriber "${row.subscriberId}" pattern "${row.pattern}" inFlight ${row.inFlight} of maxInflight ${row.maxInflight}`,
+    );
+  const overflow =
+    saturation.count > listed.length ? `; and ${saturation.count - listed.length} more` : '';
+  return {
+    name: 'inflight-saturation',
+    status: 'warn',
+    detail: `${saturation.count} subscriber(s) are at their maxInflight cap — unsettled handler invocations have reached the cap, so drain has stopped taking new messages for each and further messages stay queued in FIFO order, not dropped, until a handler settles and a slot frees; this grades maxInflight unsettled-invocation saturation only, distinct from deliveryConcurrency (execution concurrency, whose always-present rows are not graded here): ${listed.join('; ')}${overflow}`,
+    suggestion:
+      'raise maxInflight via setMaxInflight for the saturated subscriber(s) if they can absorb more unsettled invocations, or fix or speed up the slow handler(s) holding the slots (including ack/nack latency on reliable subscriptions); confirm via getStats().inFlightUsage that inFlight has dropped below maxInflight as handlers settle',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -4700,6 +4793,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkSlowHandlerInvocations(input),
     checkReplayFailures(input),
     checkLagForecastAlerts(input),
+    checkInflightSaturation(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

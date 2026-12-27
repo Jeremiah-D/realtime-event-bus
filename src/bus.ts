@@ -83114,6 +83114,22 @@ export class EventBus {
           }));
         return { count: rows.length, rows };
       })(),
+      // EB-715: saturated maxInflight rows only — id / pattern
+      // / cap / unsettled count, never payloads; rows below
+      // their cap are excluded by the inFlight >= maxInflight
+      // filter, and deliveryConcurrency rows are not wired
+      // here at all (execution concurrency is not graded).
+      inflightSaturation: (() => {
+        const rows = stats.inFlightUsage
+          .filter((row) => row.inFlight >= row.maxInflight)
+          .map((row) => ({
+            subscriberId: row.subscriberId,
+            pattern: row.pattern,
+            maxInflight: row.maxInflight,
+            inFlight: row.inFlight,
+          }));
+        return { count: rows.length, rows };
+      })(),
       otlpExport: {
         spans:
           stats.otlp === undefined

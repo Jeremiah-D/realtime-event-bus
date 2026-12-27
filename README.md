@@ -8906,6 +8906,29 @@ Checks, in order:
   crossing, and reviewing the threshold and horizon via
   `setLagForecast`.
 
+- `inflight-saturation` — the opt-in `maxInflight` cap
+  (`SubscribeOptions.maxInflight`, EB-67) warns while any
+  subscriber's unsettled handler invocations have reached
+  the cap (`getStats().inFlightUsage` rows where `inFlight`
+  is at least `maxInflight`): drain stops taking new
+  messages for that subscriber and further messages stay
+  queued in FIFO order, never dropped, until a handler
+  settles and a slot frees. The usage rows already existed
+  in stats, but the health report previously stayed healthy
+  while a subscriber sat wedged at its cap behind slow
+  handlers and its backlog only grew. Live grading, never a
+  failure, and it self-clears once handlers settle and
+  slots free; rows below their cap are not graded, and
+  neither is `deliveryConcurrency` saturation — that caps
+  simultaneously executing handler invocations (execution
+  concurrency) with an always-present row per subscriber,
+  so grading it would flag ordinary serial execution. The
+  detail lists at most five rows (subscriber id / pattern /
+  inFlight of maxInflight — never payloads), and the
+  suggestion points at raising `maxInflight` via
+  `setMaxInflight` or fixing the slow handlers holding the
+  slots.
+
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is
 reused from the module that owns it.

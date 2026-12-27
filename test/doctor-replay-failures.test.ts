@@ -144,7 +144,7 @@ test('more than five failed rows list five and count the rest; still only warn',
 test('the check sits after slow-handler-invocations, before lag-forecast-alerts, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 68);
+  assert.equal(names.length, 69);
   assert.equal(names.indexOf('replay-failures'), names.indexOf('slow-handler-invocations') + 1);
   assert.equal(names.indexOf('lag-forecast-alerts'), names.indexOf('replay-failures') + 1);
 });
