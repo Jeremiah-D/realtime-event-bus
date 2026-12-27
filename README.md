@@ -8882,6 +8882,30 @@ Checks, in order:
   re-subscribing with a resume cursor so a fresh pass
   replaces the failed row.
 
+- `lag-forecast-alerts` — predictive lag forecasting
+  (`SubscribeOptions.lagForecast`, EB-183) warns while any
+  subscriber's forecast alert latch is set
+  (`getStats().lagForecast` rows flagged `alerted`): the
+  least-squares watermark trend predicts the queue will reach
+  its lag threshold within the forecast horizon while still
+  below it. The latch only sets with an `onLagForecast`
+  callback installed and that callback fires once per
+  predicted excursion, but the health report previously stayed
+  healthy until an actual breach, so the early warning was
+  invisible to anyone polling `exportBusHealth()`. Live
+  grading, never a failure, and it self-clears when the trend
+  flattens or the queue drains and the latch re-arms; trend
+  rows without a set latch are not graded, and neither slope
+  nor confidence is graded on its own. This is a prediction,
+  distinct from `lag-slo-breaches` (breaches that already
+  happened), so the two do not double-count. The detail lists
+  at most five rows (subscriber id / pattern / watermark /
+  predicted threshold crossing / confidence — never payloads),
+  and the suggestion points at scaling or speeding up the slow
+  consumer or slowing its producers before the predicted
+  crossing, and reviewing the threshold and horizon via
+  `setLagForecast`.
+
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is
 reused from the module that owns it.

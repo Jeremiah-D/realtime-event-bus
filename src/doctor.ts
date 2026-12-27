@@ -1070,6 +1070,38 @@ export interface DoctorInput {
       error?: string;
     }>;
   };
+  /**
+   * Set lag-forecast alert latches (EB-714), copied from
+   * `getStats().lagForecast` rows flagged `alerted`: the
+   * least-squares watermark trend (EB-183) predicts the queue
+   * will reach its lag `thresholdMs` within
+   * `forecastHorizonMs` while still below it. The latch only
+   * sets when an `onLagForecast` callback is installed, and
+   * that callback fires once per predicted excursion — an
+   * operator polling the health report afterwards still saw
+   * healthy until an actual breach. Live grading, not
+   * cumulative: the check warns while any latch is set and
+   * self-clears when the trend flattens or the queue drains
+   * and the latch re-arms. Trend rows without a set latch
+   * (including threshold-less reporting rows) are not graded,
+   * and neither slope nor confidence is graded on its own.
+   * This is a prediction, distinct from `lag-slo-breaches`,
+   * which grades breaches that already happened, so the two
+   * do not double-count. Live stats always carry the rows
+   * (empty when no latch is set), so absent means only an old
+   * snapshot. Rows carry subscriber id / pattern / watermark /
+   * predicted crossing / confidence only — never payloads.
+   */
+  lagForecastAlerts?: {
+    count: number;
+    rows: Array<{
+      subscriberId: string;
+      pattern: string;
+      watermarkMs: number;
+      forecastMsAtThreshold?: number;
+      confidence: number;
+    }>;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -4528,6 +4560,66 @@ function checkReplayFailures(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkLagForecastAlerts(input: DoctorInput): HealthCheck {
+  // EB-714: lag forecasting (EB-183) extrapolates each opted-in
+  // subscriber's watermark trend and sets an `alerted` latch in
+  // getStats().lagForecast when the fitted trend predicts the
+  // queue will reach its lag threshold within the forecast
+  // horizon. The latch only sets with an onLagForecast callback
+  // installed and that callback fires once per excursion, but
+  // the doctor never graded the latch and assemble never wired
+  // it, so the health report stayed healthy while a queue was
+  // forecast to breach — the early warning was invisible to
+  // anyone polling exportBusHealth(), which only turned colour
+  // at the actual breach (lag-slo-breaches). Live family
+  // (EB-706/709/711/713): any set latch warns, never fails, and
+  // self-clears when the trend flattens or the queue drains and
+  // the latch re-arms. Trend rows without a set latch are not
+  // graded, and neither slope nor confidence is graded on its
+  // own; this prediction is distinct from lag-slo-breaches
+  // (breaches that already happened), so the two do not
+  // double-count. Rows carry id / pattern / watermark /
+  // predicted crossing / confidence only (at most five
+  // listed) — never payloads. Read-only: forecast fit, latch
+  // set/clear, and callback semantics are unchanged and no
+  // Prometheus series is added.
+  const alerts = input.lagForecastAlerts;
+  if (alerts === undefined) {
+    return {
+      name: 'lag-forecast-alerts',
+      status: 'pass',
+      detail:
+        'no lag-forecast alerts: no rows in this snapshot (it predates EB-714; live stats always carry them, empty when no subscriber forecast alert latch is set)',
+      suggestion: 'none',
+    };
+  }
+  if (alerts.count === 0) {
+    return {
+      name: 'lag-forecast-alerts',
+      status: 'pass',
+      detail:
+        'no lag-forecast alerts: no subscriber queue is forecast to reach its lag threshold within its forecast horizon (trend rows without a set alert latch are not graded here)',
+      suggestion: 'none',
+    };
+  }
+  const listed = alerts.rows.slice(0, 5).map((row) => {
+    const crossing =
+      row.forecastMsAtThreshold === undefined
+        ? 'forecast threshold crossing time unavailable'
+        : `forecast threshold crossing in ${fmt(row.forecastMsAtThreshold)}ms`;
+    return `subscriber "${row.subscriberId}" pattern "${row.pattern}" watermark ${fmt(row.watermarkMs)}ms ${crossing} confidence ${row.confidence.toFixed(2)}`;
+  });
+  const overflow =
+    alerts.count > listed.length ? `; and ${alerts.count - listed.length} more` : '';
+  return {
+    name: 'lag-forecast-alerts',
+    status: 'warn',
+    detail: `${alerts.count} subscriber(s) have a set lag-forecast alert latch — the fitted watermark trend predicts each queue will reach its lag threshold within its forecast horizon, an early warning before any actual breach (distinct from lag-slo-breaches, which grades breaches that already happened, so the two do not double-count): ${listed.join('; ')}${overflow}`,
+    suggestion:
+      'scale or speed up the slow consumer(s) or slow the producer(s) feeding each pattern before the predicted crossing, and review the forecast threshold and horizon via setLagForecast against normal watermark growth; confirm via getStats().lagForecast that each alerted latch has cleared as the queue drains',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -4607,6 +4699,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkDormantRecurringJobs(input),
     checkSlowHandlerInvocations(input),
     checkReplayFailures(input),
+    checkLagForecastAlerts(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

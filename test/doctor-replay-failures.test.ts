@@ -141,12 +141,12 @@ test('more than five failed rows list five and count the rest; still only warn',
   assert.match(result.detail, /; and 3 more$/);
 });
 
-test('the check sits last, after slow-handler-invocations, in the fixed order', () => {
+test('the check sits after slow-handler-invocations, before lag-forecast-alerts, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 67);
+  assert.equal(names.length, 68);
   assert.equal(names.indexOf('replay-failures'), names.indexOf('slow-handler-invocations') + 1);
-  assert.equal(names[names.length - 1], 'replay-failures');
+  assert.equal(names.indexOf('lag-forecast-alerts'), names.indexOf('replay-failures') + 1);
 });
 
 test('a throttled replay failing in a later chunk degrades until unsubscribe', async () => {

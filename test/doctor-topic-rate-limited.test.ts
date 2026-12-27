@@ -161,7 +161,7 @@ test('coexists with global-rate-limited and publish-rate-limited without interfe
 test('the check sits after dead-lettered-messages in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 67);
+  assert.equal(names.length, 68);
   assert.equal(
     names.indexOf('topic-rate-limited'),
     names.indexOf('dead-lettered-messages') + 1,

@@ -122,7 +122,7 @@ test('coexists with subscriber-queue-dropped without double-counting', () => {
 test('the check sits after paused-groups in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 67);
+  assert.equal(names.length, 68);
   assert.equal(
     names.indexOf('shadow-dropped-messages'),
     names.indexOf('paused-groups') + 1,

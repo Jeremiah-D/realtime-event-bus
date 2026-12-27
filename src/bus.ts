@@ -83096,6 +83096,24 @@ export class EventBus {
           }));
         return { count: rows.length, rows };
       })(),
+      // EB-714: set lag-forecast alert latch rows only — id /
+      // pattern / watermark / predicted crossing / confidence,
+      // never payloads; trend rows without a set latch are
+      // excluded by the alerted filter.
+      lagForecastAlerts: (() => {
+        const rows = stats.lagForecast
+          .filter((row) => row.alerted === true)
+          .map((row) => ({
+            subscriberId: row.subscriberId,
+            pattern: row.pattern,
+            watermarkMs: row.watermarkMs,
+            ...(row.forecastMsAtThreshold === undefined
+              ? {}
+              : { forecastMsAtThreshold: row.forecastMsAtThreshold }),
+            confidence: row.confidence,
+          }));
+        return { count: rows.length, rows };
+      })(),
       otlpExport: {
         spans:
           stats.otlp === undefined

@@ -145,7 +145,7 @@ test('coexists with global-rate-limited without interference', () => {
 test('the check sits after global-rate-limited in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 67);
+  assert.equal(names.length, 68);
   assert.equal(names.indexOf('publish-rate-limited'), names.indexOf('global-rate-limited') + 1);
   assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('publish-rate-limited') + 20);
 });
