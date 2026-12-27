@@ -8804,6 +8804,21 @@ Checks, in order:
   codebase), so EB-101's quorum item is honestly mapped to partition
   coverage — partitions sharing consumers instead of dedicated owners —
   rather than an invented consensus layer.
+- `rpc-timeouts` — request-reply RPC (`requestResponse`, EB-178)
+  warns when any call since start timed out waiting for a response
+  or any response was discarded as late, duplicate, or
+  unknown-correlation (`getStats().rpc`): a responder may be down
+  or slower than the timeout, the timeout may be too tight, or
+  duplicate responders may be answering one request — and once the
+  waiters drain, no live signal remains, so the bus otherwise
+  reports healthy. The two counters are reported separately with
+  requests / settled responses / pending as evidence; pending
+  waiters alone pass (in-flight is normal). Cumulative, never a
+  failure, does not clear on recovery, and the report carries
+  counters only — never correlation ids or payloads. The
+  suggestion points at responder liveness/latency, `timeoutMs` /
+  `setRpcDefaultTimeoutMs` versus responder p99, and duplicate
+  responders.
 
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is

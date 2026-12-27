@@ -975,6 +975,28 @@ export interface DoctorInput {
    * webhook URL, headers, or credentials.
    */
   admissionWebhook?: { denied: number; errors: number };
+  /**
+   * Request-reply RPC counters (EB-710), copied from
+   * `getStats().rpc` (`requestResponse`, EB-178): `timeouts`
+   * counts calls that rejected waiting for a response,
+   * `discardedResponses` responses dropped as late, duplicate,
+   * or unknown-correlation. Both are cumulative since start,
+   * so once either is above zero the check warns and does not
+   * clear when responders recover — after the waiters drain,
+   * no live signal remains. `requests` / `responses` /
+   * `pending` are evidence only: pending waiters are a normal
+   * in-flight state and are never graded. Live stats always
+   * carry the counters (all zero before any timeout or
+   * discard), so absent means only an old snapshot. Counts
+   * only: never correlation ids or payloads.
+   */
+  rpc?: {
+    timeouts: number;
+    discardedResponses: number;
+    requests: number;
+    responses: number;
+    pending: number;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -4240,6 +4262,50 @@ function checkPartitionCoverage(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkRpcTimeouts(input: DoctorInput): HealthCheck {
+  // EB-710: request-reply RPC (requestResponse, EB-178) counts
+  // timeouts and discarded (late / duplicate / unknown) responses
+  // cumulatively in getStats().rpc, but the doctor never graded
+  // them and metrics/OTLP carry no rpc series — a dead responder,
+  // a too-tight timeout, or duplicate responders left only rising
+  // counters while exportBusHealth() reported healthy, and once
+  // the waiters drained no live signal remained at all. Cumulative
+  // family (EB-701/702): timeouts + discardedResponses above zero
+  // warns, never fails, and does not clear on recovery. The two
+  // counters are reported separately (they point at different
+  // causes) with requests / responses / pending as evidence;
+  // pending itself is not graded — in-flight waiters are normal.
+  // Counts only — never correlation ids or payloads. Read-only:
+  // timeout, settled-ring, and routing semantics are unchanged
+  // and no Prometheus series is added.
+  const rpc = input.rpc;
+  if (rpc === undefined) {
+    return {
+      name: 'rpc-timeouts',
+      status: 'pass',
+      detail:
+        'no RPC timeouts or discarded responses: no counters in this snapshot (it predates EB-710; live stats always carry them, all zero when no requestResponse call has timed out or had a response discarded)',
+      suggestion: 'none',
+    };
+  }
+  const { timeouts, discardedResponses, requests, responses, pending } = rpc;
+  if (timeouts + discardedResponses === 0) {
+    return {
+      name: 'rpc-timeouts',
+      status: 'pass',
+      detail: `no RPC timeouts or discarded responses: 0 requestResponse call(s) timed out and 0 response(s) discarded as late, duplicate, or unknown since start (${requests} request(s), ${responses} settled response(s), ${pending} pending)`,
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'rpc-timeouts',
+    status: 'warn',
+    detail: `RPC timeouts/discarded responses since start: ${timeouts} requestResponse call(s) timed out waiting for a response and ${discardedResponses} response(s) were discarded as late, duplicate, or unknown (${requests} request(s), ${responses} settled response(s), ${pending} pending) — a responder may be down or slower than the timeout, the timeout may be too tight, or duplicate responders may be answering the same request; these are cumulative totals, so they do not clear when responders recover`,
+    suggestion:
+      'check responder liveness and latency on the request topics, compare timeoutMs / setRpcDefaultTimeoutMs against responder p99, and look for duplicate responders answering one request; compare getStats().rpc over time — a flat total is history, a climbing one is ongoing',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -4315,6 +4381,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkOutboxRelayLag(input, opts),
     checkAdmissionWebhookDenials(input),
     checkPartitionCoverage(input),
+    checkRpcTimeouts(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

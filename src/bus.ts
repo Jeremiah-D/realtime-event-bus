@@ -83055,6 +83055,15 @@ export class EventBus {
         denied: stats.webhookDeniedMessages,
         errors: stats.webhookErrorMessages,
       },
+      // EB-710: RPC counters only — correlation ids and
+      // payloads never enter the snapshot.
+      rpc: {
+        timeouts: stats.rpc.timeouts,
+        discardedResponses: stats.rpc.discardedResponses,
+        requests: stats.rpc.requests,
+        responses: stats.rpc.responses,
+        pending: stats.rpc.pending,
+      },
       otlpExport: {
         spans:
           stats.otlp === undefined

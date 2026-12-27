@@ -107,7 +107,7 @@ test('a single exhaustion already warns (no threshold, never fail)', () => {
 test('the check sits after subscriber-oversize-dropped in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 63);
+  assert.equal(names.length, 64);
   assert.equal(
     names.indexOf('auto-replay-exhausted'),
     names.indexOf('subscriber-oversize-dropped') + 1,
