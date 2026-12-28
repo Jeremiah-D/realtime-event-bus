@@ -227,10 +227,13 @@ test('more than five saturated rows list five and count the rest; still only war
   assert.match(result.detail, /; and 3 more$/);
 });
 
-test('the check sits last, after lag-forecast-alerts, in the fixed order', () => {
+test('the check sits after lag-forecast-alerts, before topic-subscriber-limit-saturation (EB-716), in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 69);
+  assert.equal(names.length, 70);
   assert.equal(names.indexOf('inflight-saturation'), names.indexOf('lag-forecast-alerts') + 1);
-  assert.equal(names[names.length - 1], 'inflight-saturation');
+  assert.equal(
+    names.indexOf('topic-subscriber-limit-saturation'),
+    names.indexOf('inflight-saturation') + 1,
+  );
 });

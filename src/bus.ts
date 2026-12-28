@@ -83130,6 +83130,21 @@ export class EventBus {
           }));
         return { count: rows.length, rows };
       })(),
+      // EB-716: saturated topic subscriber-limit rows only —
+      // rule / cap / live count, never subscriber ids or
+      // payloads; rules below their cap are excluded by the
+      // currentSubscribers >= maxSubscribers filter (over-cap
+      // rows after a lowering are included).
+      topicSubscriberLimitSaturation: (() => {
+        const rows = stats.topicSubscriberLimits
+          .filter((row) => row.currentSubscribers >= row.maxSubscribers)
+          .map((row) => ({
+            rule: row.rule,
+            maxSubscribers: row.maxSubscribers,
+            currentSubscribers: row.currentSubscribers,
+          }));
+        return { count: rows.length, rows };
+      })(),
       otlpExport: {
         spans:
           stats.otlp === undefined

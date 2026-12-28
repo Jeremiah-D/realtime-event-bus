@@ -1136,6 +1136,39 @@ export interface DoctorInput {
       inFlight: number;
     }>;
   };
+  /**
+   * Saturated per-topic subscriber caps (EB-716), copied from
+   * `getStats().topicSubscriberLimits` rows where
+   * `currentSubscribers` has reached `maxSubscribers`: the
+   * opt-in cap (EB-81, `setTopicMaxSubscribers`) is full, so
+   * new subscribe-family registrations matching the rule
+   * throw `SubscriptionLimitError` before registering, while
+   * existing subscribers keep receiving — lowering a cap
+   * never kicks them, so `currentSubscribers` can also sit
+   * above `maxSubscribers` after a lowering. The limit rows
+   * already existed in stats, but the doctor never graded
+   * saturation, so a topic whose new consumers were being
+   * rejected (subscription storm guard firing, or capacity
+   * planned too small) still left the health report healthy;
+   * `tenant-quotas` grades tenant quotas and
+   * `inflight-saturation` grades per-subscriber unsettled
+   * slots, neither sees topic-level subscriber capacity.
+   * Live grading, not cumulative: the check warns while any
+   * rule is at or over its cap and self-clears once an
+   * unsubscribe frees a slot or the rule is raised/cleared.
+   * Live stats always carry the rows (empty when no rule is
+   * saturated), so absent means only an old snapshot. Rows
+   * carry rule / cap / live count only — never subscriber
+   * ids or payloads.
+   */
+  topicSubscriberLimitSaturation?: {
+    count: number;
+    rows: Array<{
+      rule: string;
+      maxSubscribers: number;
+      currentSubscribers: number;
+    }>;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -4713,6 +4746,68 @@ function checkInflightSaturation(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkTopicSubscriberLimitSaturation(input: DoctorInput): HealthCheck {
+  // EB-716: setTopicMaxSubscribers (EB-81) caps live
+  // subscriptions per topic rule as a fail-fast guard against
+  // subscription storms; once currentSubscribers reaches
+  // maxSubscribers, new subscribe-family registrations throw
+  // SubscriptionLimitError before registering, while existing
+  // subscribers keep receiving (lowering a cap never kicks
+  // them, so current can sit above max). getStats()
+  // .topicSubscriberLimits already carried the per-rule rows,
+  // but the doctor never graded saturation and assemble never
+  // wired it, so new consumers being rejected left
+  // exportBusHealth() healthy. Live family (EB-714/715): any
+  // saturated rule warns, never fails — the cap is doing its
+  // job — and self-clears once an unsubscribe frees a slot or
+  // the rule is raised/cleared. Distinct from tenant-quotas
+  // (tenant quota saturation) and inflight-saturation
+  // (per-subscriber unsettled slots). Rows carry rule / cap /
+  // live count only (at most five listed), distinguishing
+  // exactly-at-cap from over-cap after a lowering — never
+  // subscriber ids or payloads. Read-only: cap matching,
+  // counting and rejection semantics are unchanged and no
+  // Prometheus series is added.
+  const saturation = input.topicSubscriberLimitSaturation;
+  if (saturation === undefined) {
+    return {
+      name: 'topic-subscriber-limit-saturation',
+      status: 'pass',
+      detail:
+        'no topic subscriber-limit saturation: no rows in this snapshot (it predates EB-716; live stats always carry them, empty when no setTopicMaxSubscribers rule is at its cap)',
+      suggestion: 'none',
+    };
+  }
+  const saturated = saturation.rows.filter(
+    (row) => row.currentSubscribers >= row.maxSubscribers,
+  );
+  if (saturation.count === 0 || saturated.length === 0) {
+    return {
+      name: 'topic-subscriber-limit-saturation',
+      status: 'pass',
+      detail:
+        'no topic subscriber-limit saturation: no setTopicMaxSubscribers rule is at its cap (rules below their cap are not graded here, and tenant-quota or inflight saturation are graded by their own checks)',
+      suggestion: 'none',
+    };
+  }
+  const listed = saturated.slice(0, 5).map((row) => {
+    const state =
+      row.currentSubscribers > row.maxSubscribers
+        ? 'over cap after lowering — existing subscribers kept'
+        : 'at cap';
+    return `rule "${row.rule}" currentSubscribers ${row.currentSubscribers} of maxSubscribers ${row.maxSubscribers} (${state})`;
+  });
+  const overflow =
+    saturation.count > listed.length ? `; and ${saturation.count - listed.length} more` : '';
+  return {
+    name: 'topic-subscriber-limit-saturation',
+    status: 'warn',
+    detail: `${saturation.count} topic subscriber-limit rule(s) are saturated — live subscriptions have reached each setTopicMaxSubscribers cap, so new subscribe-family registrations matching each rule throw SubscriptionLimitError before registering while existing subscribers keep receiving (lowering a cap never kicks them); this grades per-topic subscriber-cap saturation only, distinct from tenant-quotas (tenant quota saturation) and inflight-saturation (per-subscriber unsettled slots): ${listed.join('; ')}${overflow}`,
+    suggestion:
+      'raise the cap via setTopicMaxSubscribers (or clear it via clearTopicMaxSubscribers) for the saturated rule(s) if the topic legitimately needs more consumers, or hunt the subscription storm or leaked subscriptions holding the slots; confirm via getStats().topicSubscriberLimits that currentSubscribers has dropped below maxSubscribers',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -4794,6 +4889,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkReplayFailures(input),
     checkLagForecastAlerts(input),
     checkInflightSaturation(input),
+    checkTopicSubscriberLimitSaturation(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

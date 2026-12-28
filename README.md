@@ -8929,6 +8929,30 @@ Checks, in order:
   `setMaxInflight` or fixing the slow handlers holding the
   slots.
 
+- `topic-subscriber-limit-saturation` — the opt-in per-topic
+  subscriber cap (`setTopicMaxSubscribers`, EB-81) warns
+  while any rule's live subscriptions have reached the cap
+  (`getStats().topicSubscriberLimits` rows where
+  `currentSubscribers` is at least `maxSubscribers`): new
+  subscribe-family registrations matching the rule throw
+  `SubscriptionLimitError` before registering, while
+  existing subscribers keep receiving — lowering a cap never
+  kicks them, so a rule can also sit over its cap after a
+  lowering. The limit rows already existed in stats, but
+  the health report previously stayed healthy while new
+  consumers were being rejected (subscription-storm guard
+  firing, or capacity planned too small). Live grading,
+  never a failure, and it self-clears once an unsubscribe
+  frees a slot or the rule is raised/cleared; rules below
+  their cap are not graded, and tenant-quota or inflight
+  saturation are graded by their own checks. The detail
+  lists at most five rows (rule / currentSubscribers of
+  maxSubscribers, at cap vs over cap — never subscriber
+  ids or payloads), and the suggestion points at raising
+  the cap via `setTopicMaxSubscribers` or hunting the
+  subscription storm or leaked subscriptions holding the
+  slots.
+
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is
 reused from the module that owns it.
