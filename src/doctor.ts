@@ -1169,6 +1169,44 @@ export interface DoctorInput {
       currentSubscribers: number;
     }>;
   };
+  /**
+   * Subscribers whose ack-latency window holds over-SLO
+   * samples (EB-717), copied from `getStats().ackLatency`
+   * rows where `samples > 0` and `withinSlo < samples`: the
+   * opt-in end-to-end ack-latency sampling (EB-40,
+   * `SubscribeOptions.ackLatency` / `ackSloMs`) found
+   * accepted→ack round trips slower than the subscriber's
+   * SLO, so its windowed SLO attainment has dropped below
+   * 100% — the consumer is slow somewhere across queue wait,
+   * handler and downstream before `ack()`. The summary rows
+   * already existed in stats (and in Prometheus/OTLP), but
+   * the doctor never graded attainment, so a consumer
+   * chronically acking past its SLO still left the health
+   * report healthy; `slo-misses` grades handler processing
+   * p99 excursions and `slow-subscribers` queue dwell,
+   * neither sees the full accepted→ack round trip. Window
+   * grading, not cumulative: the check warns while any
+   * window still holds over-SLO samples and self-clears
+   * once they age out of the rolling window (or a
+   * `setAckLatency` revision recomputes attainment). Live
+   * stats always carry the rows (empty when every window is
+   * fully within SLO), so absent means only an old
+   * snapshot. Rows carry subscriber id / pattern / sample
+   * counts / attainment / p99 only — never payloads, and
+   * not the `ackSloMs` threshold itself, which the stats
+   * rows do not carry.
+   */
+  ackLatencySlo?: {
+    count: number;
+    rows: Array<{
+      subscriberId: string;
+      pattern: string;
+      samples: number;
+      withinSlo: number;
+      sloAttainment: number;
+      p99Ms: number;
+    }>;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -4808,6 +4846,65 @@ function checkTopicSubscriberLimitSaturation(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkAckLatencySlo(input: DoctorInput): HealthCheck {
+  // EB-717: ackLatency sampling (EB-40) measures the full
+  // accepted→ack round trip per reliable subscriber against
+  // its ackSloMs; getStats().ackLatency already carried
+  // samples / withinSlo / sloAttainment / p99Ms per window,
+  // but the doctor never graded attainment and assemble
+  // never wired it, so a consumer chronically acking past
+  // its SLO left exportBusHealth() healthy. Window family
+  // (EB-714/715/716 live grading): any window holding
+  // over-SLO samples warns, never fails, and self-clears
+  // once those samples age out of the rolling window or a
+  // setAckLatency revision recomputes attainment — it is
+  // not a cumulative latch. Distinct from slo-misses
+  // (handler processing p99 excursions) and from ack
+  // timeouts (deliveries never acked within their ack
+  // window — these samples did ack, just late). Rows carry
+  // id / pattern / counts / attainment / p99 only (at most
+  // five listed) — never payloads, and the detail reports
+  // over-SLO sample counts and attainment rather than
+  // inventing the ackSloMs threshold, which stats rows do
+  // not carry. Read-only: sampling, window and SLO
+  // semantics are unchanged and no Prometheus series is
+  // added (one already exists).
+  const slo = input.ackLatencySlo;
+  if (slo === undefined) {
+    return {
+      name: 'ack-latency-slo',
+      status: 'pass',
+      detail:
+        'no ack-latency SLO misses: no rows in this snapshot (it predates EB-717; live stats always carry them, empty when no ackLatency subscriber window holds an over-SLO sample)',
+      suggestion: 'none',
+    };
+  }
+  const missing = slo.rows.filter((row) => row.samples > 0 && row.withinSlo < row.samples);
+  if (slo.count === 0 || missing.length === 0) {
+    return {
+      name: 'ack-latency-slo',
+      status: 'pass',
+      detail:
+        'no ack-latency SLO misses: every ackLatency subscriber window is fully within its ackSloMs (empty windows and full-attainment rows are not graded here, and handler processing p99 excursions are graded by slo-misses)',
+      suggestion: 'none',
+    };
+  }
+  const listed = missing
+    .slice(0, 5)
+    .map(
+      (row) =>
+        `subscriber "${row.subscriberId}" pattern "${row.pattern}" ${row.samples - row.withinSlo} of ${row.samples} samples over SLO (attainment ${fmt(row.sloAttainment * 100)}%, p99 ${fmt(row.p99Ms)}ms)`,
+    );
+  const overflow = slo.count > listed.length ? `; and ${slo.count - listed.length} more` : '';
+  return {
+    name: 'ack-latency-slo',
+    status: 'warn',
+    detail: `${slo.count} subscriber(s) have over-SLO ack-latency samples in their current window — end-to-end accepted→ack latency exceeded each subscriber's ackSloMs for some sampled deliveries, so windowed SLO attainment has dropped below 100% across queue wait, handler and downstream before ack(); this grades windowed ack-latency attainment only, distinct from slo-misses (handler processing p99 excursions) and ack timeouts (deliveries never acked within their ack window — these did ack, just late), and it self-clears once over-SLO samples age out of the rolling window: ${listed.join('; ')}${overflow}`,
+    suggestion:
+      'inspect the slow consumer end to end for the listed subscriber(s) — queue wait vs handler time vs downstream calls before ack() — or review whether ackSloMs still matches the consumer speed via setAckLatency; confirm via getStats().ackLatency that sloAttainment returns to 1 as over-SLO samples leave the window',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -4890,6 +4987,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkLagForecastAlerts(input),
     checkInflightSaturation(input),
     checkTopicSubscriberLimitSaturation(input),
+    checkAckLatencySlo(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

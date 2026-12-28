@@ -8953,6 +8953,27 @@ Checks, in order:
   subscription storm or leaked subscriptions holding the
   slots.
 
+- `ack-latency-slo` — opt-in end-to-end ack-latency sampling
+  (`SubscribeOptions.ackLatency` / `ackSloMs`, EB-40) warns
+  while any subscriber's sample window holds over-SLO
+  samples (`getStats().ackLatency` rows where `withinSlo`
+  is below `samples`): accepted→ack round trips slower
+  than the SLO mean windowed attainment has dropped below
+  100% across queue wait, handler and downstream before
+  `ack()`. The summary rows already existed in stats, but
+  the health report previously stayed healthy while a
+  consumer chronically acked past its SLO. Window grading,
+  never a failure, and it self-clears once over-SLO
+  samples age out of the rolling window; empty windows
+  and full-attainment rows are not graded, and handler
+  processing p99 excursions stay with `slo-misses` (ack
+  timeouts — deliveries never acked in their window — are
+  a different signal again). The detail lists at most five
+  rows (subscriber id / pattern / over-SLO sample count /
+  attainment / p99 — never payloads), and the suggestion
+  points at inspecting the slow consumer end to end or
+  reviewing `ackSloMs` via `setAckLatency`.
+
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is
 reused from the module that owns it.

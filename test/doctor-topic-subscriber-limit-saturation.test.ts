@@ -222,13 +222,16 @@ test('more than five saturated rules list five and count the rest; still only wa
   assert.match(result.detail, /; and 3 more$/);
 });
 
-test('the check sits last, after inflight-saturation, in the fixed order', () => {
+test('the check sits after inflight-saturation, before ack-latency-slo (EB-717), in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 70);
+  assert.equal(names.length, 71);
   assert.equal(
     names.indexOf('topic-subscriber-limit-saturation'),
     names.indexOf('inflight-saturation') + 1,
   );
-  assert.equal(names[names.length - 1], 'topic-subscriber-limit-saturation');
+  assert.equal(
+    names.indexOf('ack-latency-slo'),
+    names.indexOf('topic-subscriber-limit-saturation') + 1,
+  );
 });

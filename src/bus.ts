@@ -83145,6 +83145,24 @@ export class EventBus {
           }));
         return { count: rows.length, rows };
       })(),
+      // EB-717: ack-latency rows whose window holds over-SLO
+      // samples only — id / pattern / counts / attainment /
+      // p99, never payloads; empty windows and
+      // full-attainment rows are excluded by the
+      // samples > 0 && withinSlo < samples filter.
+      ackLatencySlo: (() => {
+        const rows = stats.ackLatency
+          .filter((row) => row.samples > 0 && row.withinSlo < row.samples)
+          .map((row) => ({
+            subscriberId: row.subscriberId,
+            pattern: row.pattern,
+            samples: row.samples,
+            withinSlo: row.withinSlo,
+            sloAttainment: row.sloAttainment,
+            p99Ms: row.p99Ms,
+          }));
+        return { count: rows.length, rows };
+      })(),
       otlpExport: {
         spans:
           stats.otlp === undefined

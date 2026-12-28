@@ -140,7 +140,7 @@ test('more than five alerted rows list five and count the rest; still only warn'
 test('the check sits after replay-failures, before inflight-saturation, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 70);
+  assert.equal(names.length, 71);
   assert.equal(names.indexOf('lag-forecast-alerts'), names.indexOf('replay-failures') + 1);
   assert.equal(names.indexOf('inflight-saturation'), names.indexOf('lag-forecast-alerts') + 1);
 });
