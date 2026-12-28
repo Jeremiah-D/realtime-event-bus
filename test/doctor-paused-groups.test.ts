@@ -108,7 +108,7 @@ test('a single paused group already warns; many groups still only warn, never fa
 test('the check sits after slo-misses in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 72);
+  assert.equal(names.length, 73);
   assert.equal(
     names.indexOf('paused-groups'),
     names.indexOf('slo-misses') + 1,

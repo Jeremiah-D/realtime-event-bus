@@ -268,10 +268,10 @@ test('more than five timed-out subscribers list five and count the rest; still o
   assert.match(result.detail, /; and 3 more$/);
 });
 
-test('the check sits last, after ack-latency-slo, in the fixed order', () => {
+test('the check sits after ack-latency-slo, before slow-admission (EB-719), in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 72);
+  assert.equal(names.length, 73);
   assert.equal(names.indexOf('ack-timeouts'), names.indexOf('ack-latency-slo') + 1);
-  assert.equal(names[names.length - 1], 'ack-timeouts');
+  assert.equal(names.indexOf('slow-admission'), names.indexOf('ack-timeouts') + 1);
 });

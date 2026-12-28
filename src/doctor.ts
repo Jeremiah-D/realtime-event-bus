@@ -1245,6 +1245,45 @@ export interface DoctorInput {
       ackTimeout: number;
     }>;
   };
+  /**
+   * Slow publish-admission samples per topic (EB-719),
+   * copied from `getStats().publishLatency` rows where
+   * `slowCount > 0`, with `totalSlow` the sum across rows:
+   * publish admission (first gate to admission decision)
+   * took at or above `slowAdmissionThresholdMs` for those
+   * samples, so an admission gate (schema validation, ACL,
+   * admission webhook) on the topic may be chronically
+   * slow. The per-topic rows already existed in stats (and
+   * in Prometheus as
+   * `eventbus_publish_admission_slow_total`), but the
+   * doctor never graded them, so a topic whose publish
+   * p99 kept crossing the threshold still left the health
+   * report healthy; `slow-handler-invocations` grades
+   * only handler synchronous blocking and `slo-misses`
+   * only handler processing p99 — neither sees the
+   * admission segment. Windowed grading, not cumulative:
+   * `slowCount` counts samples in the topic's rolling
+   * publishLatency window, so the check warns while
+   * `totalSlow > 0` and self-clears once slow samples age
+   * out of the window. Deliberately sourced from the full
+   * `publishLatency` rows, not `slowAdmissionTopics` —
+   * that is only a top-5 p99 ranking, so a slow-sample
+   * topic could be truncated away. Live stats always
+   * carry the rows (empty when sampling is disabled or no
+   * topic has slow samples), so absent means only an old
+   * snapshot. Rows carry topic / counts / p99 only —
+   * never payloads, and not the `slowAdmissionThresholdMs`
+   * value itself, which the stats rows do not carry.
+   */
+  slowAdmission?: {
+    totalSlow: number;
+    rows: Array<{
+      topic: string;
+      slowCount: number;
+      samples: number;
+      p99Ms: number;
+    }>;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -5005,6 +5044,66 @@ function checkAckTimeouts(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkSlowAdmission(input: DoctorInput): HealthCheck {
+  // EB-719: per-topic publish-admission latency sampling
+  // counts, in getStats().publishLatency, the samples in
+  // each topic's rolling window at or above
+  // slowAdmissionThresholdMs (slowCount), but the doctor
+  // never graded them and assemble never wired them, so a
+  // topic whose admission gate (schema validation, ACL,
+  // admission webhook) had gone chronically slow — publish
+  // p99 persistently over the threshold — still left
+  // exportBusHealth() healthy. Windowed family (EB-717):
+  // any slow total above zero warns, never fails, and
+  // self-clears once slow samples age out of the rolling
+  // window; sampling disabled reads as empty rows and
+  // passes, with no doctor-invented default threshold.
+  // Distinct from slow-handler-invocations (handler
+  // synchronous blocking) and slo-misses (handler
+  // processing p99) — neither sees the admission segment.
+  // Rows carry topic / counts / p99 only (at most five
+  // listed) — never payloads. Read-only: admission
+  // sampling, window and threshold semantics are unchanged
+  // and no Prometheus series is added (one already exists);
+  // per-gate publishLatencyGates rows are suggestion
+  // evidence for hot-gate localization, not graded.
+  const slow = input.slowAdmission;
+  if (slow === undefined) {
+    return {
+      name: 'slow-admission',
+      status: 'pass',
+      detail:
+        'no slow publish admissions: no rows in this snapshot (it predates EB-719; live stats always carry them, empty when publishLatency sampling is disabled or no topic has slow samples in its current window)',
+      suggestion: 'none',
+    };
+  }
+  const slowRows = slow.rows.filter((row) => row.slowCount > 0);
+  if (slow.totalSlow === 0 || slowRows.length === 0) {
+    return {
+      name: 'slow-admission',
+      status: 'pass',
+      detail:
+        'no slow publish admissions: no topic has admission samples at or above slowAdmissionThresholdMs in its current publishLatency window (sampling disabled also reads empty and passes — no default threshold is invented)',
+      suggestion: 'none',
+    };
+  }
+  const listed = slowRows
+    .slice(0, 5)
+    .map(
+      (row) =>
+        `topic "${row.topic}" ${row.slowCount} of ${row.samples} samples slow (p99 ${fmt(row.p99Ms)}ms)`,
+    );
+  const overflow =
+    slowRows.length > listed.length ? `; and ${slowRows.length - listed.length} more` : '';
+  return {
+    name: 'slow-admission',
+    status: 'warn',
+    detail: `${slow.totalSlow} slow publish admission sample(s) in the current window across ${slowRows.length} topic(s) — publish admission (first gate to admission decision) took at or above slowAdmissionThresholdMs for those samples, so an admission gate (schema validation, ACL, admission webhook) on the listed topic(s) may be chronically slow; distinct from slow-handler-invocations (handler synchronous blocking) and slo-misses (handler processing p99); windowed grading, not cumulative — it self-clears once slow samples age out of the rolling publishLatency window: ${listed.join('; ')}${overflow}`,
+    suggestion:
+      'locate the hot admission gate for the listed topic(s) via getStats().publishLatencyGates (per-gate p99), then review that gate (schema validator, ACL, admission webhook) or whether slowAdmissionThresholdMs still matches admission cost via setAdmissionLatency; confirm via getStats().publishLatency that slowCount returns to 0 as slow samples leave the window',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -5089,6 +5188,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkTopicSubscriberLimitSaturation(input),
     checkAckLatencySlo(input),
     checkAckTimeouts(input),
+    checkSlowAdmission(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

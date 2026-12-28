@@ -83182,6 +83182,26 @@ export class EventBus {
           rows,
         };
       })(),
+      // EB-719: publishLatency rows with slowCount > 0 only,
+      // summed into totalSlow — topic / counts / p99, never
+      // payloads. Sourced from the full per-topic rows, not
+      // slowAdmissionTopics (a top-5 p99 ranking that could
+      // truncate a slow-sample topic away); sampling
+      // disabled yields empty rows and passes.
+      slowAdmission: (() => {
+        const rows = stats.publishLatency
+          .filter((row) => row.slowCount > 0)
+          .map((row) => ({
+            topic: row.topic,
+            slowCount: row.slowCount,
+            samples: row.samples,
+            p99Ms: row.p99Ms,
+          }));
+        return {
+          totalSlow: rows.reduce((sum, row) => sum + row.slowCount, 0),
+          rows,
+        };
+      })(),
       otlpExport: {
         spans:
           stats.otlp === undefined

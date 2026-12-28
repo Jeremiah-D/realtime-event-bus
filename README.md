@@ -8999,6 +8999,33 @@ Checks, in order:
   downstream dependencies, or comparing `ackTimeoutMs`
   against handler p99 latency.
 
+- `slow-admission` — slow publish-admission samples per
+  topic warn while the windowed total is above zero
+  (`getStats().publishLatency` rows where `slowCount` is
+  positive): publish admission (first gate to admission
+  decision) took at or above `slowAdmissionThresholdMs`
+  for those samples, so an admission gate (schema
+  validation, ACL, admission webhook) on the topic may
+  be chronically slow. The per-topic rows already
+  existed in stats (and in Prometheus), but the health
+  report previously stayed healthy while a topic's
+  publish p99 kept crossing the threshold;
+  `slow-handler-invocations` grades only handler
+  synchronous blocking and `slo-misses` only handler
+  processing p99 — neither sees the admission segment.
+  Sourced from the full `publishLatency` rows, not the
+  top-5 `slowAdmissionTopics` ranking, so a slow-sample
+  topic cannot be truncated away. Windowed grading,
+  never a failure, and it self-clears once slow samples
+  age out of the rolling window; sampling disabled
+  reads empty and passes, with no doctor-invented
+  default threshold. The detail lists at most five rows
+  (topic / slow count / samples / p99 — never
+  payloads), and the suggestion points at locating the
+  hot gate via `publishLatencyGates`, then reviewing
+  that gate or `slowAdmissionThresholdMs` via
+  `setAdmissionLatency`.
+
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is
 reused from the module that owns it.
