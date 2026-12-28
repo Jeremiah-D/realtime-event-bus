@@ -120,7 +120,7 @@ test('depth alone never grades: deep buffer with zero drops passes', () => {
 test('the check sits after pressure-shed in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 71);
+  assert.equal(names.length, 72);
   assert.equal(
     names.indexOf('causal-buffer-dropped'),
     names.indexOf('pressure-shed') + 1,

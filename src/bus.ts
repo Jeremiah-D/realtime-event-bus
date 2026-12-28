@@ -83163,6 +83163,25 @@ export class EventBus {
           }));
         return { count: rows.length, rows };
       })(),
+      // EB-718: nack-reason rows (EB-129) with ackTimeout
+      // redeliveries only, summed into total — id / pattern /
+      // count, never payloads or message ids; rows carrying
+      // only handlerThrow / explicitNack (normal retry
+      // signals) are excluded by the ackTimeout > 0 filter
+      // and never graded.
+      ackTimeouts: (() => {
+        const rows = stats.nackReasons
+          .filter((row) => row.ackTimeout > 0)
+          .map((row) => ({
+            subscriberId: row.subscriberId,
+            pattern: row.pattern,
+            ackTimeout: row.ackTimeout,
+          }));
+        return {
+          total: rows.reduce((sum, row) => sum + row.ackTimeout, 0),
+          rows,
+        };
+      })(),
       otlpExport: {
         spans:
           stats.otlp === undefined

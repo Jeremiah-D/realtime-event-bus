@@ -261,13 +261,13 @@ test('more than five over-SLO subscribers list five and count the rest; still on
   assert.match(result.detail, /; and 3 more$/);
 });
 
-test('the check sits last, after topic-subscriber-limit-saturation, in the fixed order', () => {
+test('the check sits after topic-subscriber-limit-saturation, before ack-timeouts (EB-718), in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 71);
+  assert.equal(names.length, 72);
   assert.equal(
     names.indexOf('ack-latency-slo'),
     names.indexOf('topic-subscriber-limit-saturation') + 1,
   );
-  assert.equal(names[names.length - 1], 'ack-latency-slo');
+  assert.equal(names.indexOf('ack-timeouts'), names.indexOf('ack-latency-slo') + 1);
 });

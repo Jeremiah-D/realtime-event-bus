@@ -8974,6 +8974,31 @@ Checks, in order:
   points at inspecting the slow consumer end to end or
   reviewing `ackSloMs` via `setAckLatency`.
 
+- `ack-timeouts` — ack-timeout redeliveries per reliable
+  subscriber (nack-reason aggregation, EB-129) warn while
+  the cumulative total is above zero
+  (`getStats().nackReasons` rows where `ackTimeout` is
+  positive): the ack-timeout timer requeued deliveries
+  that were never acked within `ackTimeoutMs`, so a
+  consumer may be stuck, a downstream dependency hung, or
+  the timeout tighter than handler latency. The rows
+  already existed in stats (and in Prometheus), but the
+  health report previously stayed healthy while a
+  never-acking consumer was redelivered again and again;
+  `dead-lettered-messages` grades only redeliveries
+  exhausted into the DLQ and `ack-latency-slo` only
+  deliveries that did ack, just late. Cumulative grading,
+  never a failure, and it does not self-clear on recovery
+  — watch whether the total keeps climbing (ongoing) or
+  stays flat (history). `handlerThrow` / `explicitNack`
+  redeliveries are normal retry signals, cited in the
+  suggestion as evidence only and never graded. The detail
+  lists at most five rows (subscriber id / pattern /
+  count — never payloads or message ids), and the
+  suggestion points at checking stuck consumers or
+  downstream dependencies, or comparing `ackTimeoutMs`
+  against handler p99 latency.
+
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is
 reused from the module that owns it.

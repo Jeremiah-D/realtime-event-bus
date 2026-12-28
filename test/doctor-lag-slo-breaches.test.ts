@@ -141,7 +141,7 @@ test('coexists with consumer-group-lag without double-counting', () => {
 test('the check sits after throttled-messages in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 71);
+  assert.equal(names.length, 72);
   assert.equal(
     names.indexOf('lag-slo-breaches'),
     names.indexOf('throttled-messages') + 1,

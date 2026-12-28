@@ -1207,6 +1207,44 @@ export interface DoctorInput {
       p99Ms: number;
     }>;
   };
+  /**
+   * Ack-timeout redeliveries per reliable subscriber
+   * (EB-718), copied from `getStats().nackReasons` rows
+   * (EB-129) where `ackTimeout > 0`, with `total` the sum
+   * across rows: the ack-timeout timer requeued deliveries
+   * that were never acked within `ackTimeoutMs`, so a
+   * consumer may be stuck, a downstream dependency hung, or
+   * `ackTimeoutMs` tighter than handler latency. The
+   * per-subscriber nack-reason rows already existed in
+   * stats (and in Prometheus as
+   * `eventbus_nack_reasons_total{reason="ack_timeout"}`),
+   * but the doctor never graded them, so a consumer that
+   * never acks — redelivered by the timer again and again —
+   * still left the health report healthy;
+   * `dead-lettered-messages` grades only the end state
+   * (redeliveries exhausted into the DLQ) and
+   * `ack-latency-slo` only deliveries that did ack, just
+   * late. Cumulative grading, not a window: counters never
+   * decrement, so the check warns while `total > 0` and
+   * does not self-clear on recovery — a flat total is
+   * history, a climbing one is ongoing. The sibling
+   * `handlerThrow` / `explicitNack` counters are normal
+   * retry signals and are deliberately not graded (they
+   * appear in the suggestion as evidence only), so rows
+   * carrying only those never reach this field. Live stats
+   * always carry the rows (empty when no delivery has
+   * timed out), so absent means only an old snapshot. Rows
+   * carry subscriber id / pattern / count only — never
+   * payloads or message ids.
+   */
+  ackTimeouts?: {
+    total: number;
+    rows: Array<{
+      subscriberId: string;
+      pattern: string;
+      ackTimeout: number;
+    }>;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -4905,6 +4943,68 @@ function checkAckLatencySlo(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkAckTimeouts(input: DoctorInput): HealthCheck {
+  // EB-718: nack-reason aggregation (EB-129) counts, per
+  // reliable subscriber, redeliveries by mutually exclusive
+  // cause — handlerThrow / explicitNack / ackTimeout — in
+  // getStats().nackReasons, but the doctor never graded
+  // them and assemble never wired them, so a consumer that
+  // never acks within ackTimeoutMs (stuck handler, hung
+  // downstream, or a timeout tighter than handler latency)
+  // was redelivered by the ack-timeout timer again and
+  // again while exportBusHealth() reported healthy.
+  // Cumulative family (EB-710 rpc-timeouts): any ackTimeout
+  // total above zero warns, never fails, and does not
+  // self-clear when consumers recover — the detail says to
+  // watch whether the total keeps climbing (ongoing) or
+  // stays flat (history). Only ackTimeout is graded:
+  // handlerThrow / explicitNack are normal retry signals
+  // and appear in the suggestion as evidence only, never
+  // as a grade. Distinct from ack-latency-slo (deliveries
+  // that did ack, just late) and dead-lettered-messages
+  // (redeliveries exhausted into the DLQ — this is the
+  // earlier redelivery-storm precursor). Rows carry id /
+  // pattern / count only (at most five listed) — never
+  // payloads or message ids. Read-only: ack-timeout,
+  // redelivery and DLQ semantics are unchanged and no
+  // Prometheus series is added (one already exists).
+  const timeouts = input.ackTimeouts;
+  if (timeouts === undefined) {
+    return {
+      name: 'ack-timeouts',
+      status: 'pass',
+      detail:
+        'no ack-timeout redeliveries: no rows in this snapshot (it predates EB-718; live stats always carry them, empty when no reliable subscriber has had a delivery requeued by the ack-timeout timer)',
+      suggestion: 'none',
+    };
+  }
+  const timedOut = timeouts.rows.filter((row) => row.ackTimeout > 0);
+  if (timeouts.total === 0 || timedOut.length === 0) {
+    return {
+      name: 'ack-timeouts',
+      status: 'pass',
+      detail:
+        'no ack-timeout redeliveries: no reliable subscriber has had a delivery requeued by the ack-timeout timer since start (handlerThrow and explicitNack redeliveries in getStats().nackReasons are normal retry signals and are not graded here)',
+      suggestion: 'none',
+    };
+  }
+  const listed = timedOut
+    .slice(0, 5)
+    .map(
+      (row) =>
+        `subscriber "${row.subscriberId}" pattern "${row.pattern}" ${row.ackTimeout} ack timeout(s)`,
+    );
+  const overflow =
+    timedOut.length > listed.length ? `; and ${timedOut.length - listed.length} more` : '';
+  return {
+    name: 'ack-timeouts',
+    status: 'warn',
+    detail: `${timeouts.total} ack-timeout redelivery(ies) since start across ${timedOut.length} subscriber(s) — the ack-timeout timer requeued deliveries that were never acked within ackTimeoutMs, so a consumer may be stuck, a downstream dependency hung, or ackTimeoutMs may be tighter than handler latency; distinct from ack-latency-slo (deliveries that did ack, just late) and dead-lettered-messages (redeliveries exhausted into the DLQ); these are cumulative totals and do not clear when consumers recover, so watch whether the total keeps climbing (ongoing) or stays flat (history): ${listed.join('; ')}${overflow}`,
+    suggestion:
+      'check the listed consumer(s) for a stuck handler or hung downstream dependency, and compare ackTimeoutMs against handler p99 latency; use the handlerThrow / explicitNack columns in getStats().nackReasons as evidence only (normal retry signals, not graded here), and compare the ackTimeout total over time — a flat total is history, a climbing one is an ongoing redelivery storm',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -4988,6 +5088,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkInflightSaturation(input),
     checkTopicSubscriberLimitSaturation(input),
     checkAckLatencySlo(input),
+    checkAckTimeouts(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

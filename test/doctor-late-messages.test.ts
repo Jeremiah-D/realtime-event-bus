@@ -126,7 +126,7 @@ test('coexists with alias-retired-publishes without interference', () => {
 test('the check sits after alias-retired-publishes in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 71);
+  assert.equal(names.length, 72);
   assert.equal(
     names.indexOf('late-messages'),
     names.indexOf('alias-retired-publishes') + 1,
