@@ -259,10 +259,10 @@ test('more than five slow topics list five and count the rest; still only warn',
   assert.match(result.detail, /; and 3 more$/);
 });
 
-test('the check sits last, after ack-timeouts, in the fixed order', () => {
+test('the check sits after ack-timeouts, before delayed-schedule-skew, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 73);
+  assert.equal(names.length, 74);
   assert.equal(names.indexOf('slow-admission'), names.indexOf('ack-timeouts') + 1);
-  assert.equal(names[names.length - 1], 'slow-admission');
+  assert.equal(names.indexOf('delayed-schedule-skew'), names.indexOf('slow-admission') + 1);
 });

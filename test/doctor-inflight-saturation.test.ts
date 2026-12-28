@@ -230,7 +230,7 @@ test('more than five saturated rows list five and count the rest; still only war
 test('the check sits after lag-forecast-alerts, before topic-subscriber-limit-saturation (EB-716), in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 73);
+  assert.equal(names.length, 74);
   assert.equal(names.indexOf('inflight-saturation'), names.indexOf('lag-forecast-alerts') + 1);
   assert.equal(
     names.indexOf('topic-subscriber-limit-saturation'),

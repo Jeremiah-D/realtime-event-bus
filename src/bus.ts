@@ -83202,6 +83202,19 @@ export class EventBus {
           rows,
         };
       })(),
+      // EB-720: delayed fan-out schedule-skew summary
+      // (EB-136) plus the live operator alertThresholdMs —
+      // distribution numbers and threshold only, never
+      // delay ids or topics; sampling disabled yields the
+      // zeroed summary and passes, and an unconfigured
+      // threshold passes ungraded.
+      delayedScheduleSkew: {
+        samples: stats.delayedScheduleSkew.samples,
+        p50Ms: stats.delayedScheduleSkew.p50Ms,
+        p99Ms: stats.delayedScheduleSkew.p99Ms,
+        maxMs: stats.delayedScheduleSkew.maxMs,
+        alertThresholdMs: this.scheduleSkew?.options.alertThresholdMs,
+      },
       otlpExport: {
         spans:
           stats.otlp === undefined

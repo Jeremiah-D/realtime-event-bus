@@ -1284,6 +1284,45 @@ export interface DoctorInput {
       p99Ms: number;
     }>;
   };
+  /**
+   * Delayed-delivery fan-out schedule skew (EB-720), copied
+   * from `getStats().delayedScheduleSkew` (EB-136) plus the
+   * live `alertThresholdMs` from the bus's resolved
+   * schedule-skew options: delayed messages fan out on the
+   * first sweep at or after `deliverAt`, so the skew
+   * (`fanOutAt - deliverAt`) distribution is the
+   * timer-fidelity signal — a p99 persistently over the
+   * operator's own `alertThresholdMs` means sweep lag
+   * (event-loop blocking or sweep backlog) is making
+   * delayed fan-out systematically late. The summary
+   * already existed in stats (and in Prometheus as
+   * `eventbus_delayed_schedule_skew_ms{quantile}`), but
+   * the doctor never graded it, so that drift still left
+   * the health report healthy; `missed-deadline` grades
+   * only the end state (deadline passed, message lost)
+   * and `delayed-capacity-rejected` only admission
+   * rejection — neither sees timing-precision drift, and
+   * with no `onScheduleSkew` callback configured the
+   * per-sample alert is silent too. Windowed grading:
+   * the check warns while p99 exceeds the threshold and
+   * self-clears once skewed samples age out of the
+   * rolling window. `alertThresholdMs` is the operator's
+   * own per-sample alert threshold, reused as the
+   * grading bar; when it is not configured the check
+   * passes ungraded — no default threshold is invented
+   * (the EB-717 rule). Live stats always carry the
+   * summary (zeroed when sampling is disabled), so absent
+   * means only an old snapshot. Carries distribution
+   * numbers and the threshold only — never delay ids or
+   * topics.
+   */
+  delayedScheduleSkew?: {
+    samples: number;
+    p50Ms: number;
+    p99Ms: number;
+    maxMs: number;
+    alertThresholdMs?: number;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -5104,6 +5143,75 @@ function checkSlowAdmission(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkDelayedScheduleSkew(input: DoctorInput): HealthCheck {
+  // EB-720: delayed-delivery schedule-skew sampling
+  // (EB-136) keeps a rolling window of fan-out skew
+  // (fanOutAt - deliverAt) in
+  // getStats().delayedScheduleSkew, with the operator's
+  // own alertThresholdMs as the per-sample alert bar, but
+  // the doctor never graded the distribution and assemble
+  // never wired it, so sweep lag (event-loop blocking or
+  // sweep backlog) making delayed fan-out systematically
+  // late — p99 persistently over the threshold — still
+  // left exportBusHealth() healthy, silently so when no
+  // onScheduleSkew callback is configured. Windowed
+  // family (EB-717): p99 strictly above the operator's
+  // threshold warns, never fails, and self-clears once
+  // skewed samples age out of the rolling window; no
+  // samples (sampling disabled reads zeroed) passes, and
+  // no configured threshold passes ungraded — no
+  // doctor-invented default. Only p99 is graded; maxMs is
+  // detail evidence, not a single-spike trigger. Distinct
+  // from missed-deadline (deadline passed, message lost)
+  // and delayed-capacity-rejected (admission rejection).
+  // Read-only: sampling, sweep and alert-callback
+  // semantics are unchanged and no Prometheus series is
+  // added (one already exists).
+  const skew = input.delayedScheduleSkew;
+  if (skew === undefined) {
+    return {
+      name: 'delayed-schedule-skew',
+      status: 'pass',
+      detail:
+        'no delayed schedule skew: no summary in this snapshot (it predates EB-720; live stats always carry it, zeroed when scheduleSkew sampling is disabled)',
+      suggestion: 'none',
+    };
+  }
+  if (skew.samples === 0) {
+    return {
+      name: 'delayed-schedule-skew',
+      status: 'pass',
+      detail:
+        'no delayed schedule skew: no fan-out samples in the current window (scheduleSkew sampling disabled also reads zeroed and passes)',
+      suggestion: 'none',
+    };
+  }
+  const evidence = `p50 ${fmt(skew.p50Ms)}ms, p99 ${fmt(skew.p99Ms)}ms, max ${fmt(skew.maxMs)}ms over ${skew.samples} sample(s)`;
+  if (skew.alertThresholdMs === undefined) {
+    return {
+      name: 'delayed-schedule-skew',
+      status: 'pass',
+      detail: `delayed schedule skew not graded: ${evidence}, but no alertThresholdMs is configured, so there is no operator threshold to grade p99 against — no default threshold is invented`,
+      suggestion: 'none',
+    };
+  }
+  if (skew.p99Ms <= skew.alertThresholdMs) {
+    return {
+      name: 'delayed-schedule-skew',
+      status: 'pass',
+      detail: `delayed schedule skew within threshold: ${evidence}, p99 at or below alertThresholdMs ${fmt(skew.alertThresholdMs)}ms`,
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'delayed-schedule-skew',
+    status: 'warn',
+    detail: `delayed schedule skew p99 over threshold: ${evidence}, p99 above alertThresholdMs ${fmt(skew.alertThresholdMs)}ms — delayed messages are fanning out systematically later than deliverAt, so sweep lag (event-loop blocking or sweep backlog) may be eroding timer fidelity; distinct from missed-deadline (deadline passed, message lost) and delayed-capacity-rejected (admission rejection); windowed grading, not cumulative — it self-clears once skewed samples age out of the rolling window`,
+    suggestion:
+      'investigate event-loop blocking or sweep backlog delaying the delayed-delivery sweep, or review whether alertThresholdMs still matches the sweep period via setScheduleSkew; confirm via getStats().delayedScheduleSkew that p99 returns to at or below alertThresholdMs as skewed samples leave the window',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -5189,6 +5297,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkAckLatencySlo(input),
     checkAckTimeouts(input),
     checkSlowAdmission(input),
+    checkDelayedScheduleSkew(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

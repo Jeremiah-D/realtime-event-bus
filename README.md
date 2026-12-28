@@ -9025,6 +9025,32 @@ Checks, in order:
   hot gate via `publishLatencyGates`, then reviewing
   that gate or `slowAdmissionThresholdMs` via
   `setAdmissionLatency`.
+- `delayed-schedule-skew` — delayed-delivery fan-out
+  schedule skew warns while the windowed p99 exceeds
+  the operator's own `alertThresholdMs`
+  (`getStats().delayedScheduleSkew`): delayed messages
+  fan out on the first sweep at or after `deliverAt`,
+  so a p99 persistently over the threshold means sweep
+  lag (event-loop blocking or sweep backlog) is making
+  fan-out systematically late. The summary already
+  existed in stats (and in Prometheus), but the health
+  report previously stayed healthy while timer fidelity
+  drifted — silently so with no `onScheduleSkew`
+  callback configured; `missed-deadline` grades only
+  the end state and `delayed-capacity-rejected` only
+  admission rejection. Windowed grading, never a
+  failure, and it self-clears once skewed samples age
+  out of the rolling window; no samples (sampling
+  disabled reads zeroed) passes, and with no
+  `alertThresholdMs` configured the check passes
+  ungraded — no doctor-invented default threshold.
+  Only p99 is graded (`maxMs` is detail evidence, not
+  a single-spike trigger), the detail carries
+  p50/p99/max/samples and the threshold (never delay
+  ids or topics), and the suggestion points at
+  investigating event-loop blocking or sweep backlog,
+  or reviewing `alertThresholdMs` against the sweep
+  period via `setScheduleSkew`.
 
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is
