@@ -9100,6 +9100,29 @@ Checks, in order:
   backlog size, confirming via
   `getStats().replayThrottled` that the count returns
   to zero.
+- `blocked-subscribers` — subscribers currently
+  refusing new arrivals under the `'block'`
+  backpressure tier warn while the live count is
+  above zero (`getStats().blockedSubscribers`): a
+  saturated queue is preserving its backlog by
+  turning new messages away right now. The live
+  count already existed in stats, but the health
+  report previously could not show it —
+  `subscriber-queue-dropped` grades only the
+  cumulative dropped/blocked totals and does not
+  auto-clear, so it cannot distinguish "refusing
+  arrivals right now" from "refused some in the
+  past". Live grading, never a failure, and it
+  self-clears once the queues drain below their
+  high-water mark and the count returns to zero; an
+  absent summary (old snapshot) passes. The detail
+  carries only the count (never subscriber ids or
+  patterns), and the suggestion points at the slow
+  consumer(s) behind the saturated queues, raising
+  `queueSize` or `queueMaxBytes` (or revisiting the
+  backpressure tier), confirming via
+  `getStats().blockedSubscribers` that the count
+  returns to zero.
 
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is

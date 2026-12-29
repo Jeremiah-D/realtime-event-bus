@@ -132,7 +132,7 @@ test('coexists with unregistered-topic-publishes without interference', () => {
 test('the check sits after unregistered-topic-publishes in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 76);
+  assert.equal(names.length, 77);
   assert.equal(
     names.indexOf('alias-retired-publishes'),
     names.indexOf('unregistered-topic-publishes') + 1,

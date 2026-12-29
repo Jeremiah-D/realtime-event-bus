@@ -183,13 +183,14 @@ test('multiple simultaneously paused subscribers still only warn, never fail', a
   bus.destroy?.();
 });
 
-test('the check sits last, after state-store-evicted-keys, in the fixed order', () => {
+test('the check sits after state-store-evicted-keys, before blocked-subscribers, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 76);
+  assert.equal(names.length, 77);
   assert.equal(
     names.indexOf('replay-throttled-subscribers'),
     names.indexOf('state-store-evicted-keys') + 1,
   );
-  assert.equal(names[names.length - 1], 'replay-throttled-subscribers');
+  assert.equal(names[names.indexOf('replay-throttled-subscribers') + 1], 'blocked-subscribers');
+  assert.equal(names[names.length - 1], 'blocked-subscribers');
 });

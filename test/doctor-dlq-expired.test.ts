@@ -102,7 +102,7 @@ test('a single expiration already warns (no threshold, never fail)', () => {
 test('the check sits after auto-replay-exhausted in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 76);
+  assert.equal(names.length, 77);
   assert.equal(
     names.indexOf('dlq-expired'),
     names.indexOf('auto-replay-exhausted') + 1,

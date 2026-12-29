@@ -127,7 +127,7 @@ test('more than five dormant rows list five and count the rest; still only warn'
 test('the check sits after rpc-timeouts, before slow-handler-invocations, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 76);
+  assert.equal(names.length, 77);
   assert.equal(names.indexOf('dormant-recurring-jobs'), names.indexOf('rpc-timeouts') + 1);
   assert.equal(names.indexOf('slow-handler-invocations'), names.indexOf('dormant-recurring-jobs') + 1);
 });

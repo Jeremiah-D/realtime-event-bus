@@ -83232,6 +83232,11 @@ export class EventBus {
       // patterns; zero passes and the warning self-clears
       // once replay catches up.
       replayThrottled: { count: stats.replayThrottled },
+      // EB-723: live 'block'-tier refusal count (EB-83)
+      // — count only, never subscriber ids or patterns;
+      // zero passes and the warning self-clears once the
+      // queues drain below their high-water mark.
+      blockedSubscribers: { count: stats.blockedSubscribers },
       otlpExport: {
         spans:
           stats.otlp === undefined

@@ -1380,6 +1380,29 @@ export interface DoctorInput {
   replayThrottled?: {
     count: number;
   };
+  /**
+   * Subscribers currently refusing new arrivals under
+   * the 'block' backpressure tier (EB-723), copied
+   * from `getStats().blockedSubscribers` (EB-83):
+   * `count` saturated subscribers whose preserved
+   * backlog is refusing new arrivals right now. The
+   * live count already existed in stats, but the
+   * doctor never graded it — `subscriber-queue-dropped`
+   * (EB-696) grades only the cumulative dropped /
+   * blocked totals and never auto-clears, so it cannot
+   * distinguish "refusing arrivals right now" from
+   * "refused some in the past": a queue that has
+   * drained and a queue still saturated look the same.
+   * Live grading: any currently blocked subscriber
+   * warns, never fails, and self-clears once the
+   * queue drains below its high-water mark and the
+   * count returns to zero. Absent means only an old
+   * snapshot. Carries the count only — never
+   * subscriber ids or patterns.
+   */
+  blockedSubscribers?: {
+    count: number;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -5365,6 +5388,53 @@ function checkReplayThrottledSubscribers(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkBlockedSubscribers(input: DoctorInput): HealthCheck {
+  // EB-723: subscribers currently refusing new arrivals
+  // under the 'block' backpressure tier (EB-83) are
+  // counted live in getStats().blockedSubscribers, but
+  // the doctor never graded it and assemble never wired
+  // it. subscriber-queue-dropped (EB-696) grades only
+  // the cumulative dropped/blocked totals and does not
+  // auto-clear, so it cannot distinguish "refusing
+  // arrivals right now" from "refused some in the
+  // past" — a drained queue and a still-saturated one
+  // look the same while new arrivals are being turned
+  // away. Live grading, not cumulative: any currently
+  // blocked subscriber warns, never fails, and
+  // self-clears once the queue drains below its
+  // high-water mark and the count returns to zero.
+  // Absent passes (old snapshot). Read-only:
+  // backpressure block semantics are unchanged, no
+  // per-subscriber detail is carried, and no doctor-
+  // owned threshold is invented.
+  const blocked = input.blockedSubscribers;
+  if (blocked === undefined) {
+    return {
+      name: 'blocked-subscribers',
+      status: 'pass',
+      detail:
+        'no blocked subscribers: no blocked-subscriber summary in this snapshot (the snapshot predates EB-723)',
+      suggestion: 'none',
+    };
+  }
+  if (blocked.count === 0) {
+    return {
+      name: 'blocked-subscribers',
+      status: 'pass',
+      detail:
+        "no blocked subscribers: 0 subscriber(s) currently refusing new arrivals under the 'block' backpressure tier",
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'blocked-subscribers',
+    status: 'warn',
+    detail: `${blocked.count} blocked subscriber(s): saturated subscriber queue(s) are currently refusing new arrivals under the 'block' backpressure tier to preserve their backlog, so new messages for those subscription(s) are being turned away right now; distinct from subscriber-queue-dropped, which grades the cumulative dropped/blocked totals and does not auto-clear — this check is live, not cumulative, and self-clears once the queue(s) drain below their high-water mark and the count returns to 0`,
+    suggestion:
+      'find the slow consumer(s) behind the saturated queues and raise queueSize or queueMaxBytes (or revisit the backpressure tier) if the refusals are unintended; confirm via getStats().blockedSubscribers that the count returns to 0 as the queues drain',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -5453,6 +5523,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkDelayedScheduleSkew(input),
     checkStateStoreEvictedKeys(input),
     checkReplayThrottledSubscribers(input),
+    checkBlockedSubscribers(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

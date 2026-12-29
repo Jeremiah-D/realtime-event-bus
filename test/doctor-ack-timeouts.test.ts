@@ -271,7 +271,7 @@ test('more than five timed-out subscribers list five and count the rest; still o
 test('the check sits after ack-latency-slo, before slow-admission (EB-719), in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 76);
+  assert.equal(names.length, 77);
   assert.equal(names.indexOf('ack-timeouts'), names.indexOf('ack-latency-slo') + 1);
   assert.equal(names.indexOf('slow-admission'), names.indexOf('ack-timeouts') + 1);
 });
