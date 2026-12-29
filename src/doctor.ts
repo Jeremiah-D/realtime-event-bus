@@ -1323,6 +1323,36 @@ export interface DoctorInput {
     maxMs: number;
     alertThresholdMs?: number;
   };
+  /**
+   * Materialized state-store evictions (EB-721), copied
+   * from `getStats().stateStore` (EB-171): `keys` tracked
+   * under the live `maxKeys` bound (EB-329) and the
+   * cumulative `evictedKeys` count of
+   * least-recently-updated keys the bound has evicted.
+   * The counters already existed in stats (and in
+   * Prometheus as
+   * `eventbus_statestore_evicted_keys_total`), but the
+   * doctor never graded them, so key cardinality
+   * outgrowing `maxKeys` — materialized state silently
+   * evicted, downstream reads missing or stale until
+   * rebuilt from source — still left the health report
+   * healthy; the existing cumulative family grades only
+   * message-side shedding/drops, never state-side loss.
+   * Cumulative grading: any eviction warns, never
+   * fails, and does not self-clear — raising `maxKeys`
+   * stops future evictions but does not clear the
+   * historical count. `keys == maxKeys` with zero
+   * evictions still passes; no saturation ratio is
+   * invented. Absent means the store is not enabled or
+   * an old snapshot — indistinguishable here, and the
+   * detail says so. Carries the three counters only —
+   * never key names or values.
+   */
+  stateStore?: {
+    keys: number;
+    evictedKeys: number;
+    maxKeys: number;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -5212,6 +5242,52 @@ function checkDelayedScheduleSkew(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkStateStoreEvictedKeys(input: DoctorInput): HealthCheck {
+  // EB-721: the materialized state store (EB-171) bounds
+  // its table by maxKeys (live-retunable, EB-329) and
+  // counts least-recently-updated evictions in
+  // getStats().stateStore.evictedKeys, but the doctor
+  // never graded it and assemble never wired it, so key
+  // cardinality outgrowing the bound — state silently
+  // evicted, downstream reads missing or stale until
+  // rebuilt from source — still left exportBusHealth()
+  // healthy. Cumulative family: any eviction warns,
+  // never fails, and does not self-clear; raising
+  // maxKeys stops future evictions but does not clear
+  // the historical count. keys == maxKeys with zero
+  // evictions passes — no saturation threshold is
+  // invented. Absent passes: store not enabled and old
+  // snapshots are indistinguishable. Read-only:
+  // eviction policy, maxKeys semantics and
+  // setStateStoreMaxKeys are unchanged and no Prometheus
+  // series is added (one already exists).
+  const store = input.stateStore;
+  if (store === undefined) {
+    return {
+      name: 'state-store-evicted-keys',
+      status: 'pass',
+      detail:
+        'no state store evicted keys: no state store summary in this snapshot (the state store is not enabled, or the snapshot predates EB-721; the two are indistinguishable here)',
+      suggestion: 'none',
+    };
+  }
+  if (store.evictedKeys === 0) {
+    return {
+      name: 'state-store-evicted-keys',
+      status: 'pass',
+      detail: `no state store evicted keys: 0 key(s) evicted, ${store.keys} key(s) tracked under maxKeys ${store.maxKeys} — materialized state has not been lost to the capacity bound`,
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'state-store-evicted-keys',
+    status: 'warn',
+    detail: `${store.evictedKeys} state store key(s) evicted: ${store.keys} key(s) tracked under maxKeys ${store.maxKeys} — key cardinality exceeded the materialized state store bound, so least-recently-updated state was silently evicted and downstream reads may miss or see stale state until rebuilt from source; cumulative grading, not windowed — raising maxKeys stops future evictions but does not clear this historical count`,
+    suggestion:
+      'investigate key cardinality growth feeding the state store, or raise the bound via setStateStoreMaxKeys if the working set legitimately exceeds maxKeys; confirm via getStats().stateStore that evictedKeys stops climbing (the cumulative count itself does not clear)',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -5298,6 +5374,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkAckTimeouts(input),
     checkSlowAdmission(input),
     checkDelayedScheduleSkew(input),
+    checkStateStoreEvictedKeys(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

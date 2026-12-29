@@ -9052,6 +9052,30 @@ Checks, in order:
   or reviewing `alertThresholdMs` against the sweep
   period via `setScheduleSkew`.
 
+- `state-store-evicted-keys` — materialized state-store
+  key evictions warn while the cumulative count is
+  above zero (`getStats().stateStore.evictedKeys`):
+  key cardinality exceeded the `maxKeys` bound, so
+  least-recently-updated state was silently evicted
+  and downstream reads may miss or see stale state
+  until rebuilt from source. The counters already
+  existed in stats (and in Prometheus), but the health
+  report previously stayed healthy while state was
+  being lost; the existing cumulative checks grade
+  only message-side shedding and drops. Cumulative
+  grading, never a failure, and it does not self-clear
+  — raising `maxKeys` via `setStateStoreMaxKeys` stops
+  future evictions but does not clear the historical
+  count. `keys == maxKeys` with zero evictions still
+  passes (no saturation threshold is invented), and an
+  absent summary (store not enabled, or an old
+  snapshot) passes. The detail carries only
+  evicted/keys/maxKeys (never key names or values),
+  and the suggestion points at investigating key
+  cardinality growth or raising the bound, confirming
+  via `getStats().stateStore` that `evictedKeys` stops
+  climbing.
+
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is
 reused from the module that owns it.

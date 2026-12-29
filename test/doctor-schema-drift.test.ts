@@ -121,7 +121,7 @@ test('coexists with mirror-conflicts without interference', () => {
 test('the check sits after mirror-conflicts in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 74);
+  assert.equal(names.length, 75);
   assert.equal(names.indexOf('schema-drift'), names.indexOf('mirror-conflicts') + 1);
   assert.equal(names.indexOf('outbox-relay-lag'), names.indexOf('publish-rate-limited') + 20);
 });

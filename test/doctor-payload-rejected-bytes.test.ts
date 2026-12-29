@@ -177,7 +177,7 @@ test('zero-byte rows are filtered and an empty topic list adds no suffix', () =>
 test('the check sits after shadow-dropped-messages in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 74);
+  assert.equal(names.length, 75);
   assert.equal(
     names.indexOf('payload-rejected-bytes'),
     names.indexOf('shadow-dropped-messages') + 1,

@@ -256,10 +256,11 @@ test('raising alertThresholdMs via setScheduleSkew returns the same window to pa
   assert.equal(report.status, 'healthy');
 });
 
-test('the check sits last, after slow-admission, in the fixed order', () => {
+test('the check sits after slow-admission, before state-store-evicted-keys, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 74);
+  assert.equal(names.length, 75);
   assert.equal(names.indexOf('delayed-schedule-skew'), names.indexOf('slow-admission') + 1);
-  assert.equal(names[names.length - 1], 'delayed-schedule-skew');
+  assert.equal(names[names.indexOf('delayed-schedule-skew') + 1], 'state-store-evicted-keys');
+  assert.equal(names[names.length - 1], 'state-store-evicted-keys');
 });

@@ -83215,6 +83215,18 @@ export class EventBus {
         maxMs: stats.delayedScheduleSkew.maxMs,
         alertThresholdMs: this.scheduleSkew?.options.alertThresholdMs,
       },
+      // EB-721: materialized state-store counters
+      // (EB-171/329) — keys / evictedKeys / maxKeys only,
+      // never key names or values; absent when the store
+      // is not enabled, which passes.
+      stateStore:
+        stats.stateStore === undefined
+          ? undefined
+          : {
+              keys: stats.stateStore.keys,
+              evictedKeys: stats.stateStore.evictedKeys,
+              maxKeys: stats.stateStore.maxKeys,
+            },
       otlpExport: {
         spans:
           stats.otlp === undefined
