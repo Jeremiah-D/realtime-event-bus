@@ -116,7 +116,7 @@ test('a single exhausted subscriber already warns; many still only warn, never f
 test('the check sits after payload-rejected-bytes in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 75);
+  assert.equal(names.length, 76);
   assert.equal(
     names.indexOf('credit-exhausted-subscribers'),
     names.indexOf('payload-rejected-bytes') + 1,

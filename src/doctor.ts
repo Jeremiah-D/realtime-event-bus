@@ -1353,6 +1353,33 @@ export interface DoctorInput {
     evictedKeys: number;
     maxKeys: number;
   };
+  /**
+   * Durable replay-throttle pauses (EB-722), copied from
+   * `getStats().replayThrottled` (EB-164): `count`
+   * subscriptions whose durable-log resume replay is
+   * currently paused by the replay rate limit, waiting
+   * for admission budget. The live count already
+   * existed in stats, but the doctor never graded it,
+   * so a rate bound set too low — or a durable backlog
+   * too large — left subscribers stuck in catch-up,
+   * not yet caught up to the live tail, while the
+   * health report stayed healthy. Unlike the
+   * steady-state delivery pacing counts
+   * (`shapedSubscribers` / `rampingSubscribers`, EB-709,
+   * deliberately ungraded: their queues keep draining),
+   * this is recovery-time replay pause — the
+   * subscription has not caught up and recovery is
+   * unfinished; unlike `replay-failures` (EB-713) the
+   * pass has not failed, it is only throttle-paused.
+   * Live grading: any paused subscriber warns, never
+   * fails, and self-clears once budget refills, replay
+   * resumes and catches up, and the count returns to
+   * zero. Absent means only an old snapshot. Carries
+   * the count only — never subscriber ids or patterns.
+   */
+  replayThrottled?: {
+    count: number;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -5288,6 +5315,56 @@ function checkStateStoreEvictedKeys(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkReplayThrottledSubscribers(input: DoctorInput): HealthCheck {
+  // EB-722: durable-log resume replay paused by the
+  // replay rate limit (EB-164) is counted live in
+  // getStats().replayThrottled, but the doctor never
+  // graded it and assemble never wired it, so a rate
+  // bound set too low or a durable backlog too large —
+  // subscribers stuck in catch-up, recovery unfinished,
+  // not yet at the live tail — still left
+  // exportBusHealth() healthy. Distinct from the
+  // steady-state delivery pacing counts
+  // (shapedSubscribers / rampingSubscribers, EB-709,
+  // deliberately ungraded: their queues keep draining)
+  // and from replay-failures (EB-713: the pass already
+  // failed; here it has not, it is only throttle-
+  // paused). Live grading, not cumulative: any paused
+  // subscriber warns, never fails, and self-clears
+  // once budget refills, replay resumes and catches
+  // up, and the count returns to zero. Absent passes
+  // (old snapshot). Read-only: replay admission/budget
+  // semantics and setReplayThrottle are unchanged, no
+  // per-subscriber detail is carried, and no doctor-
+  // owned rate threshold is invented.
+  const throttled = input.replayThrottled;
+  if (throttled === undefined) {
+    return {
+      name: 'replay-throttled-subscribers',
+      status: 'pass',
+      detail:
+        'no replay-throttled subscribers: no replay throttle summary in this snapshot (the snapshot predates EB-722)',
+      suggestion: 'none',
+    };
+  }
+  if (throttled.count === 0) {
+    return {
+      name: 'replay-throttled-subscribers',
+      status: 'pass',
+      detail:
+        'no replay-throttled subscribers: 0 subscription(s) paused by the replay rate limit — no durable resume replay is waiting for admission budget',
+      suggestion: 'none',
+    };
+  }
+  return {
+    name: 'replay-throttled-subscribers',
+    status: 'warn',
+    detail: `${throttled.count} replay-throttled subscriber(s): durable-log resume replay is paused by the replay rate limit waiting for admission budget, so recovery is unfinished and the subscription(s) have not caught up to the live tail; distinct from steady-state delivery pacing (shaped/ramping subscribers, ungraded) and from replay-failures (the pass has not failed, it is only throttle-paused); live grading, not cumulative — it self-clears once budget refills, replay resumes and catches up, and the count returns to 0`,
+    suggestion:
+      'raise the replay rate bound via setReplayThrottle if it is set too low for the durable backlog, or investigate the durable backlog size feeding the resume replay; confirm via getStats().replayThrottled that the count returns to 0 as replay catches up',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -5375,6 +5452,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkSlowAdmission(input),
     checkDelayedScheduleSkew(input),
     checkStateStoreEvictedKeys(input),
+    checkReplayThrottledSubscribers(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

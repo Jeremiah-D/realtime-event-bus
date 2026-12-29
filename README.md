@@ -9076,6 +9076,31 @@ Checks, in order:
   via `getStats().stateStore` that `evictedKeys` stops
   climbing.
 
+- `replay-throttled-subscribers` — durable resume
+  replay paused by the replay rate limit warns while
+  the live count is above zero
+  (`getStats().replayThrottled`): the subscription is
+  stuck in catch-up waiting for admission budget,
+  recovery unfinished and not yet at the live tail,
+  because the rate bound is set too low or the
+  durable backlog is too large. The live count already
+  existed in stats, but the health report previously
+  stayed healthy while recovery stalled. Distinct
+  from steady-state delivery pacing (shaped/ramping
+  subscribers, deliberately ungraded — their queues
+  keep draining) and from `replay-failures` (the pass
+  has not failed, it is only throttle-paused). Live
+  grading, never a failure, and it self-clears once
+  budget refills, replay resumes and catches up, and
+  the count returns to zero; an absent summary (old
+  snapshot) passes. The detail carries only the count
+  (never subscriber ids or patterns), and the
+  suggestion points at raising the rate bound via
+  `setReplayThrottle` or investigating the durable
+  backlog size, confirming via
+  `getStats().replayThrottled` that the count returns
+  to zero.
+
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is
 reused from the module that owns it.

@@ -107,7 +107,7 @@ test('lastMs above zero with count zero does not warn (lastMs is evidence only)'
 test('the check sits after dormant-recurring-jobs, before replay-failures, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 75);
+  assert.equal(names.length, 76);
   assert.equal(
     names.indexOf('slow-handler-invocations'),
     names.indexOf('dormant-recurring-jobs') + 1,

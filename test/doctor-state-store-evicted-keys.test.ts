@@ -158,13 +158,14 @@ test('raising maxKeys via setStateStoreMaxKeys does not clear the cumulative war
   assert.equal(report.status, 'degraded');
 });
 
-test('the check sits last, after delayed-schedule-skew, in the fixed order', () => {
+test('the check sits after delayed-schedule-skew, before replay-throttled-subscribers, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 75);
+  assert.equal(names.length, 76);
   assert.equal(
     names.indexOf('state-store-evicted-keys'),
     names.indexOf('delayed-schedule-skew') + 1,
   );
-  assert.equal(names[names.length - 1], 'state-store-evicted-keys');
+  assert.equal(names[names.indexOf('state-store-evicted-keys') + 1], 'replay-throttled-subscribers');
+  assert.equal(names[names.length - 1], 'replay-throttled-subscribers');
 });

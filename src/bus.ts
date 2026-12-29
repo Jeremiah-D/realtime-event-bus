@@ -83227,6 +83227,11 @@ export class EventBus {
               evictedKeys: stats.stateStore.evictedKeys,
               maxKeys: stats.stateStore.maxKeys,
             },
+      // EB-722: live durable replay-throttle pause count
+      // (EB-164) — count only, never subscriber ids or
+      // patterns; zero passes and the warning self-clears
+      // once replay catches up.
+      replayThrottled: { count: stats.replayThrottled },
       otlpExport: {
         spans:
           stats.otlp === undefined
