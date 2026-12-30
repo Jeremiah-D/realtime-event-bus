@@ -221,6 +221,7 @@ import {
   type TopicCompressionConfig,
   type TopicLookbackConfig,
   type TopicPayloadHistogramConfig,
+  type TopicPublishCircuitBreakerConfig,
   type TopicRateLimitConfig,
   type TopicRuleConfig,
   type TopicSigningKeyConfig,
@@ -644,6 +645,7 @@ export type {
   TopicCompressionConfig,
   TopicLookbackConfig,
   TopicPayloadHistogramConfig,
+  TopicPublishCircuitBreakerConfig,
   TopicRateLimitConfig,
   TopicRouteConfig,
   TopicRuleConfig,
@@ -88291,6 +88293,13 @@ export class EventBus {
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
+    // Publish circuit breakers join the pattern set only when armed
+    // explicitly: a record materialized on demand from the bus-level
+    // default (EB-533) is not an explicit rule, so it must neither
+    // export as one nor conjure an empty topicRules entry.
+    for (const [topic, breaker] of this.publishCircuitBreakers) {
+      if (breaker.fromDefault !== true) patterns.add(topic);
+    }
     const topicRules: Record<string, TopicRuleConfig> = {};
     for (const pattern of [...patterns].sort()) {
       const rule: TopicRuleConfig = {};
@@ -88422,6 +88431,19 @@ export class EventBus {
       const topicDurableLogMaxAgeMs = this.topicDurableLogMaxAgeMs.get(pattern);
       if (topicDurableLogMaxAgeMs !== undefined) {
         rule.topicDurableLogMaxAgeMs = topicDurableLogMaxAgeMs;
+      }
+      // Direct map read: the snapshot carries the explicitly armed
+      // breaker thresholds as registered for this concrete topic,
+      // defaults already materialized by the setter. A record
+      // materialized from the bus-level default (EB-533) is skipped
+      // — it is not an explicit rule — and the live gate state and
+      // counters never travel.
+      const publishCircuitBreaker = this.publishCircuitBreakers.get(pattern);
+      if (publishCircuitBreaker !== undefined && publishCircuitBreaker.fromDefault !== true) {
+        rule.publishCircuitBreaker = {
+          consecutiveShedPublishes: publishCircuitBreaker.consecutiveShedPublishes,
+          halfOpenProbeIntervalMs: publishCircuitBreaker.halfOpenProbeIntervalMs,
+        };
       }
       topicRules[pattern] = rule;
     }
@@ -88731,6 +88753,35 @@ export class EventBus {
           'config-apply',
         );
         return;
+      case 'publishCircuitBreaker': {
+        const a = after as TopicPublishCircuitBreakerConfig | undefined;
+        if (a === undefined) {
+          this.clearPublishCircuitBreaker(pattern);
+          return;
+        }
+        const live = this.publishCircuitBreakers.get(pattern);
+        if (live === undefined) {
+          this.setPublishCircuitBreaker(pattern, {
+            consecutiveShedPublishes: a.consecutiveShedPublishes,
+            halfOpenProbeIntervalMs: a.halfOpenProbeIntervalMs,
+          });
+          return;
+        }
+        // Already armed: revise the thresholds in place so the live
+        // gate state, streak, and counters survive the restore — an
+        // open breaker stays open and is not re-timed (EB-372
+        // semantics), where a whole-rule re-arm would silently
+        // re-close it. A record materialized from the bus-level
+        // default becomes explicit: the snapshot states an explicit
+        // rule for this topic, so later default revisions must not
+        // retune it and the next export must carry it.
+        this.revisePublishCircuitBreaker(pattern, {
+          consecutiveShedPublishes: a.consecutiveShedPublishes,
+          halfOpenProbeIntervalMs: a.halfOpenProbeIntervalMs,
+        });
+        live.fromDefault = undefined;
+        return;
+      }
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;
         if (a === undefined) {

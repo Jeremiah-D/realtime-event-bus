@@ -28,7 +28,9 @@
  *   durable logs (`keyTtlMs`, EB-673), payload-size histogram rule
  *   (`payloadHistogram`, EB-674), delayed-delivery topic priority
  *   rule (`delayedTopicPriority`, EB-676), per-topic durable-log
- *   age-retention override (`topicDurableLogMaxAgeMs`, EB-678).
+ *   age-retention override (`topicDurableLogMaxAgeMs`, EB-678),
+ *   per-topic publish circuit breaker rule (`publishCircuitBreaker`,
+ *   EB-725).
  *   The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
@@ -127,6 +129,22 @@ export interface TopicLookbackConfig {
 export interface TopicPayloadHistogramConfig {
   /** Strictly increasing positive finite bucket boundaries (bytes). */
   buckets: number[];
+}
+
+/**
+ * Per-topic publish circuit breaker rule, as stored by
+ * `setPublishCircuitBreaker` (EB-116): the trip threshold and the
+ * half-open probe interval. Pure data — both thresholds only, never
+ * the live gate state or counters — so it round-trips in a snapshot
+ * (EB-725). Both fields are required in a snapshot: the setter's
+ * defaults (5 / 1000) are materialized at export time, so a snapshot
+ * always states the exact thresholds it restores.
+ */
+export interface TopicPublishCircuitBreakerConfig {
+  /** Consecutive all-degraded/shedding publishes that trip the breaker (positive integer). */
+  consecutiveShedPublishes: number;
+  /** Milliseconds an open breaker waits before admitting a half-open probe (positive finite). */
+  halfOpenProbeIntervalMs: number;
 }
 
 /**
@@ -273,6 +291,22 @@ export interface TopicRuleConfig {
    * snapshotted here.
    */
   topicDurableLogMaxAgeMs?: number;
+  /**
+   * Per-topic publish circuit breaker rule (EB-725), as stored by
+   * `setPublishCircuitBreaker`: the trip threshold and half-open
+   * probe interval, with the setter's defaults already materialized
+   * (both fields always present). Only explicitly armed rules
+   * travel — a record materialized on demand from the bus-level
+   * default (`setDefaultPublishCircuitBreaker`, EB-533) is not an
+   * explicit rule and is never exported, and the bus-level default
+   * itself is not part of a snapshot. The live gate state
+   * (closed/open/half-open) and counters are runtime state, not
+   * configuration, and never travel: applying new thresholds to an
+   * already-armed breaker revises them in place, so an open breaker
+   * stays open with its counters intact. Absent means no explicit
+   * breaker rule for this topic.
+   */
+  publishCircuitBreaker?: TopicPublishCircuitBreakerConfig;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -640,6 +674,31 @@ function assertTopicRule(rule: unknown, where: string): void {
       );
     }
   }
+  if (r.publishCircuitBreaker !== undefined) {
+    // Mirrors `setPublishCircuitBreaker`: both thresholds required
+    // (export materializes the defaults), the trip threshold a
+    // positive integer, the probe interval a positive finite number.
+    if (!isRecord(r.publishCircuitBreaker)) {
+      throw new TypeError(
+        `invalid bus config snapshot: ${where}.publishCircuitBreaker must be an object`,
+      );
+    }
+    const cb = r.publishCircuitBreaker as Record<string, unknown>;
+    if (!Number.isInteger(cb.consecutiveShedPublishes) || (cb.consecutiveShedPublishes as number) < 1) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.publishCircuitBreaker.consecutiveShedPublishes must be a positive integer`,
+      );
+    }
+    assertFiniteNumber(
+      cb.halfOpenProbeIntervalMs,
+      `${where}.publishCircuitBreaker.halfOpenProbeIntervalMs`,
+    );
+    if ((cb.halfOpenProbeIntervalMs as number) <= 0) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.publishCircuitBreaker.halfOpenProbeIntervalMs must be a positive finite number`,
+      );
+    }
+  }
   if (r.retainedTtlMs !== undefined) {
     assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
     if ((r.retainedTtlMs as number) < 0) {
@@ -717,6 +776,7 @@ export function diffConfigSnapshots(
     // the global bound lands first and the per-topic override then
     // pins its topic against that very move.
     'topicDurableLogMaxAgeMs',
+    'publishCircuitBreaker',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;

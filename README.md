@@ -7082,7 +7082,15 @@ the bound only, never the already-evicted history; applying it to
 a bus without a durable log fails closed and rolls back rather
 than silently dropping the pin, and the global bound lands before
 the override on apply so the pin holds against the restored
-global value)
+global value — and the per-topic publish circuit breaker rule
+`publishCircuitBreaker` — the `setPublishCircuitBreaker`
+`{ consecutiveShedPublishes, halfOpenProbeIntervalMs }` thresholds with
+the setter's defaults materialized, EB-725, thresholds only, never the
+live gate state or counters; records materialized from the bus-level
+default (`setDefaultPublishCircuitBreaker`) and the default itself are
+not snapshotted, and applying new thresholds to an already-armed
+breaker revises them in place so an open breaker stays open with its
+counters intact)
 export as one JSON-safe snapshot (`v: 1`).
 
 ```ts
