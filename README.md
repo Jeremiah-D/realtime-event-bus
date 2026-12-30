@@ -9164,6 +9164,29 @@ Checks, in order:
   `setRateLimit` or reducing the publish rate,
   confirming via `getStats().rateLimitedWaiting`
   that waiting returns to zero.
+- `stream-join-key-errors` — dual-stream join
+  arrivals skipped because the join's `on` key
+  function threw warn while any live join carries
+  `keyErrors > 0` (assembled from
+  `getStats().joins`): each throw is
+  error-isolated, so combined messages are silently
+  fewer than the two input streams imply — the
+  classic symptom of a payload-shape change
+  breaking the key function's assumptions.
+  Distinct from `stream-join-dropped`, which grades
+  late/evicted timing-and-buffer drops where the
+  arrival did get a key. The count accumulates
+  while the join lives and does not fall back when
+  payloads heal, clearing only when `leaveJoin`
+  removes the join row; never a failure, and
+  empty/all-zero rows pass while an absent field
+  (old snapshot) passes. The detail lists at most
+  five joins (join id and count only — never keys,
+  topics or payloads) plus an overflow count, and
+  the suggestion points at checking the `on` key
+  function against the current payload shape,
+  confirming via `getStats().joins` that
+  `keyErrors` stops growing.
 
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is

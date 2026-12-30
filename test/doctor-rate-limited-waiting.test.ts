@@ -227,13 +227,14 @@ test('multiple simultaneously backlogged subscribers still only warn, never fail
   for (const sub of subs) sub.unsubscribe();
 });
 
-test('the check sits last, after blocked-subscribers, in the fixed order', () => {
+test('the check sits after blocked-subscribers, before stream-join-key-errors, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 78);
+  assert.equal(names.length, 79);
   assert.equal(
     names.indexOf('rate-limited-waiting'),
     names.indexOf('blocked-subscribers') + 1,
   );
-  assert.equal(names[names.length - 1], 'rate-limited-waiting');
+  assert.equal(names.indexOf('rate-limited-waiting'), names.indexOf('stream-join-key-errors') - 1);
+  assert.equal(names[names.length - 1], 'stream-join-key-errors');
 });

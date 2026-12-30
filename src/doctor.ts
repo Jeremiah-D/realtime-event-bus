@@ -1432,6 +1432,35 @@ export interface DoctorInput {
     pattern: string;
     waiting: number;
   }>;
+  /**
+   * Dual-stream join key-function throws (EB-727),
+   * assembled from `getStats().joins`: one row per
+   * live join whose `on` key function has thrown
+   * (`keyErrors > 0`), plus their summed `total`.
+   * A throw is error-isolated — the arrival is
+   * skipped and counted — so a payload-shape change
+   * that breaks the key function's assumptions
+   * silently shrinks combined output while the
+   * health report stayed healthy; the count lived
+   * only on the per-join stats row, with no bus-wide
+   * total and no callback to hang. Distinct from
+   * `stream-join-dropped` (EB-695), which grades
+   * late/evicted timing-and-buffer drops: here the
+   * arrival never even got a key. Cumulative while
+   * the join lives — the count does not fall back
+   * when payloads heal, and only `leaveJoin`
+   * removing the row clears it. `total > 0` warns,
+   * never fails; empty/all-zero passes; absent
+   * means only an old snapshot. Carries join id and
+   * count per row — never keys, topics or payloads.
+   */
+  streamJoinKeyErrors?: {
+    total: number;
+    rows: Array<{
+      joinId: string;
+      keyErrors: number;
+    }>;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -5515,6 +5544,63 @@ function checkRateLimitedWaiting(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkStreamJoinKeyErrors(input: DoctorInput): HealthCheck {
+  // EB-727: a dual-stream join's `on` key function
+  // throwing is error-isolated — the arrival is
+  // skipped and counted in the per-join
+  // StreamJoinStats.keyErrors row exposed via
+  // getStats().joins — but the doctor never graded
+  // it and assemble never wired it, so a payload-
+  // shape change breaking the key function silently
+  // shrinks combined output while exportBusHealth()
+  // reports healthy, with no callback to hang.
+  // Distinct from stream-join-dropped (EB-695),
+  // which grades late/evicted timing-and-buffer
+  // drops: here the arrival never even got a key.
+  // Cumulative while the join lives: any total above
+  // zero warns, never fails, and does not fall back
+  // when payloads heal — only leaveJoin removing the
+  // row clears it. Empty/all-zero passes; absent
+  // passes (old snapshot). Detail lists at most five
+  // rows plus an overflow count. Read-only: join
+  // window, eviction and error-isolation semantics
+  // are unchanged, and joined/buffered counts are
+  // not graded.
+  const summary = input.streamJoinKeyErrors;
+  if (summary === undefined) {
+    return {
+      name: 'stream-join-key-errors',
+      status: 'pass',
+      detail:
+        'no stream-join key errors: no stream-join-key-errors summary in this snapshot (the snapshot predates EB-727)',
+      suggestion: 'none',
+    };
+  }
+  const errored = summary.rows.filter((r) => r.keyErrors > 0);
+  if (summary.total === 0 || errored.length === 0) {
+    return {
+      name: 'stream-join-key-errors',
+      status: 'pass',
+      detail:
+        'no stream-join key errors: 0 arrival(s) skipped because a dual-stream join key function threw across the live join(s) in this snapshot',
+      suggestion: 'none',
+    };
+  }
+  const listed = errored
+    .slice(0, 5)
+    .map((r) => `${r.joinId}: ${r.keyErrors} key error(s)`)
+    .join('; ');
+  const overflow =
+    errored.length > 5 ? `; and ${errored.length - 5} more join(s) with key errors` : '';
+  return {
+    name: 'stream-join-key-errors',
+    status: 'warn',
+    detail: `${summary.total} stream-join key error(s) across ${errored.length} join(s): ${listed}${overflow}; each throw error-isolates and skips that arrival, so combined messages are silently fewer than the two input streams imply — distinct from stream-join-dropped, which grades late/evicted timing-and-buffer drops where the arrival did get a key; the count accumulates while the join lives and does not fall back when payloads heal, clearing only when leaveJoin removes the join row`,
+    suggestion:
+      "check the join's on key function against the current payload shape on both sides (a renamed or newly-optional field it dereferences is the usual cause) and make it total over the shapes producers actually send; confirm via getStats().joins that keyErrors stops growing — the existing count stays until the join is removed with leaveJoin",
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -5605,6 +5691,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkReplayThrottledSubscribers(input),
     checkBlockedSubscribers(input),
     checkRateLimitedWaiting(input),
+    checkStreamJoinKeyErrors(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

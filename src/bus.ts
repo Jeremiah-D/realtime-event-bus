@@ -83251,6 +83251,17 @@ export class EventBus {
         pattern: r.pattern,
         waiting: r.waiting,
       })),
+      // EB-727: dual-stream join key-function throws,
+      // filtered from the per-join stats rows — join
+      // id/count only, never keys, topics or payloads;
+      // zero passes and the warning is cumulative while
+      // the join lives (leaveJoin removes the row).
+      streamJoinKeyErrors: (() => {
+        const rows = (stats.joins ?? [])
+          .filter((j) => j.keyErrors > 0)
+          .map((j) => ({ joinId: j.joinId, keyErrors: j.keyErrors }));
+        return { total: rows.reduce((sum, r) => sum + r.keyErrors, 0), rows };
+      })(),
       otlpExport: {
         spans:
           stats.otlp === undefined

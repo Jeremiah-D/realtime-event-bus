@@ -133,7 +133,7 @@ test('discarded responses alone warn; large totals still only warn, never fail',
 test('the check sits after partition-coverage, before dormant-recurring-jobs, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 78);
+  assert.equal(names.length, 79);
   assert.equal(names.indexOf('rpc-timeouts'), names.indexOf('partition-coverage') + 1);
   assert.equal(names.indexOf('dormant-recurring-jobs'), names.indexOf('rpc-timeouts') + 1);
 });
