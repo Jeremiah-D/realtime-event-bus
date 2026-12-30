@@ -160,13 +160,14 @@ test('multiple simultaneously blocked subscribers still only warn, never fail', 
   for (const sub of subs) sub.unsubscribe();
 });
 
-test('the check sits last, after replay-throttled-subscribers, in the fixed order', () => {
+test('the check sits after replay-throttled-subscribers, before rate-limited-waiting, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 77);
+  assert.equal(names.length, 78);
   assert.equal(
     names.indexOf('blocked-subscribers'),
     names.indexOf('replay-throttled-subscribers') + 1,
   );
-  assert.equal(names[names.length - 1], 'blocked-subscribers');
+  assert.equal(names[names.indexOf('blocked-subscribers') + 1], 'rate-limited-waiting');
+  assert.equal(names[names.length - 1], 'rate-limited-waiting');
 });

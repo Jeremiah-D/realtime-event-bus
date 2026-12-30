@@ -9123,6 +9123,28 @@ Checks, in order:
   backpressure tier), confirming via
   `getStats().blockedSubscribers` that the count
   returns to zero.
+- `rate-limited-waiting` — messages held back by a
+  subscriber's sliding-window rate limit warn while
+  any row waits (`getStats().rateLimitedWaiting`):
+  delivery is being paced by the window right now,
+  so the held messages' latency accrues until the
+  window slides. Only sliding-window holds count —
+  shaping or health-probe backlog does not appear
+  here. The live rows already existed in stats, but
+  the health report previously could not show them;
+  `throttled-messages` grades only the cumulative
+  adaptive publish-side shed total and does not
+  auto-clear, while here nothing is shed, the
+  messages wait. Live grading, never a failure, and
+  it self-clears as the window slides and waiting
+  returns to zero; empty/all-zero rows pass and an
+  absent field (old snapshot) passes. The detail
+  lists each backlogged row (subscriber id, pattern,
+  waiting) with the total waiting, and the
+  suggestion points at raising the limit via
+  `setRateLimit` or reducing the publish rate,
+  confirming via `getStats().rateLimitedWaiting`
+  that waiting returns to zero.
 
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is

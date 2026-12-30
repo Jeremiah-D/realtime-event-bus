@@ -1403,6 +1403,35 @@ export interface DoctorInput {
   blockedSubscribers?: {
     count: number;
   };
+  /**
+   * Per-subscriber sliding-window rate-limit backlog
+   * (EB-724), copied from
+   * `getStats().rateLimitedWaiting`: one row per
+   * subscriber with `rateLimit` enabled, carrying the
+   * messages currently held back for lack of window
+   * budget. Only sliding-window holds count — a
+   * backlog held back by shaping or the health probe
+   * does not appear here. The live rows already
+   * existed in stats, but the doctor never graded
+   * them, so delivery actively being paced by the
+   * window — messages waiting, latency accruing —
+   * still left the health report healthy;
+   * `throttled-messages` (EB-703) grades only the
+   * cumulative adaptive publish-side shed total and
+   * never auto-clears, so it cannot show a live
+   * rate-limit backlog (nothing is shed here, the
+   * messages wait). Live grading: any row with
+   * `waiting > 0` warns, never fails, and self-clears
+   * as the window slides and the held messages
+   * deliver. Empty/all-zero passes; absent means only
+   * an old snapshot. Carries subscriber id, pattern
+   * and waiting count per row — never payloads.
+   */
+  rateLimitedWaiting?: Array<{
+    subscriberId: string;
+    pattern: string;
+    waiting: number;
+  }>;
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -5435,6 +5464,57 @@ function checkBlockedSubscribers(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkRateLimitedWaiting(input: DoctorInput): HealthCheck {
+  // EB-724: per-subscriber sliding-window rate-limit
+  // backlog is counted live in
+  // getStats().rateLimitedWaiting (only messages held
+  // back for lack of window budget — shaping or
+  // health-probe backlog does not count), but the
+  // doctor never graded it and assemble never wired
+  // it, so delivery actively being paced by the
+  // window still left exportBusHealth() healthy.
+  // throttled-messages (EB-703) grades only the
+  // cumulative adaptive publish-side shed total and
+  // does not auto-clear; here nothing is shed, the
+  // messages wait. Live grading, not cumulative: any
+  // row with waiting > 0 warns, never fails, and
+  // self-clears as the window slides and the held
+  // messages deliver. Empty/all-zero passes; absent
+  // passes (old snapshot). Read-only: rate-limit
+  // window semantics are unchanged and no doctor-
+  // owned threshold is invented.
+  const rows = input.rateLimitedWaiting;
+  if (rows === undefined) {
+    return {
+      name: 'rate-limited-waiting',
+      status: 'pass',
+      detail:
+        'no rate-limited waiting: no rate-limited-waiting rows in this snapshot (the snapshot predates EB-724)',
+      suggestion: 'none',
+    };
+  }
+  const backlogged = rows.filter((r) => r.waiting > 0);
+  if (backlogged.length === 0) {
+    return {
+      name: 'rate-limited-waiting',
+      status: 'pass',
+      detail: `no rate-limited waiting: 0 message(s) held back by the sliding-window rate limit across ${rows.length} rate-limited subscriber(s)`,
+      suggestion: 'none',
+    };
+  }
+  const total = backlogged.reduce((sum, r) => sum + r.waiting, 0);
+  const listing = backlogged
+    .map((r) => `${r.subscriberId} (pattern "${r.pattern}"): ${r.waiting} waiting`)
+    .join('; ');
+  return {
+    name: 'rate-limited-waiting',
+    status: 'warn',
+    detail: `${total} rate-limited message(s) waiting across ${backlogged.length} subscriber(s): ${listing}; delivery is being paced by the sliding-window rate limit right now — these messages are held back for lack of window budget (shaping or health-probe backlog is not counted here), so their latency accrues until the window slides; distinct from throttled-messages, which grades the cumulative adaptive publish-side shed total and does not auto-clear — nothing is shed here, and this check is live, not cumulative, and self-clears as the window slides, the held messages deliver, and waiting returns to 0`,
+    suggestion:
+      'raise the rate limit via setRateLimit (maxMessages/perWindowMs) if the pacing is unintended, or reduce the publish rate / investigate the burst feeding the backlogged subscription(s); confirm via getStats().rateLimitedWaiting that waiting returns to 0 as the window slides',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -5524,6 +5604,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkStateStoreEvictedKeys(input),
     checkReplayThrottledSubscribers(input),
     checkBlockedSubscribers(input),
+    checkRateLimitedWaiting(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

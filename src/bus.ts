@@ -83237,6 +83237,16 @@ export class EventBus {
       // zero passes and the warning self-clears once the
       // queues drain below their high-water mark.
       blockedSubscribers: { count: stats.blockedSubscribers },
+      // EB-724: live per-subscriber sliding-window
+      // rate-limit backlog rows — id/pattern/waiting
+      // only, never payloads; all-zero/empty passes
+      // and the warning self-clears as the window
+      // slides and the held messages deliver.
+      rateLimitedWaiting: stats.rateLimitedWaiting.map((r) => ({
+        subscriberId: r.subscriberId,
+        pattern: r.pattern,
+        waiting: r.waiting,
+      })),
       otlpExport: {
         spans:
           stats.otlp === undefined
