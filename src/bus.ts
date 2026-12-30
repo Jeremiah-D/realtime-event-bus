@@ -88303,6 +88303,7 @@ export class EventBus {
       this.payloadHistogramRules,
       this.delayedTopicPriorities,
       this.topicDurableLogMaxAgeMs,
+      this.topicDelayedCapacities,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -88457,6 +88458,14 @@ export class EventBus {
           consecutiveShedPublishes: publishCircuitBreaker.consecutiveShedPublishes,
           halfOpenProbeIntervalMs: publishCircuitBreaker.halfOpenProbeIntervalMs,
         };
+      }
+      // Direct map read: the snapshot carries the budget as
+      // registered for this concrete topic, and a registered 0
+      // (refuse every new schedule) must be written out. Pending
+      // schedules and rejection counters never travel.
+      const topicDelayedCapacity = this.topicDelayedCapacities.get(pattern);
+      if (topicDelayedCapacity !== undefined) {
+        rule.topicDelayedCapacity = topicDelayedCapacity;
       }
       topicRules[pattern] = rule;
     }
@@ -88859,6 +88868,13 @@ export class EventBus {
         live.fromDefault = undefined;
         return;
       }
+      case 'topicDelayedCapacity':
+        // One setter for install and clear (`undefined` restores
+        // unlimited); `after === 0` is a real budget, not a
+        // removal. Tightening never evicts pending schedules —
+        // they drain naturally (setter semantics, EB-385).
+        this.setTopicDelayedCapacity(pattern, after as number | undefined, 'config-apply');
+        return;
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;
         if (a === undefined) {

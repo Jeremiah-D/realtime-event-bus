@@ -31,7 +31,8 @@
  *   rule (`delayedTopicPriority`, EB-676), per-topic durable-log
  *   age-retention override (`topicDurableLogMaxAgeMs`, EB-678),
  *   per-topic publish circuit breaker rule (`publishCircuitBreaker`,
- *   EB-725).
+ *   EB-725), per-topic delayed-delivery capacity budget
+ *   (`topicDelayedCapacity`, EB-728).
  *   The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
@@ -309,6 +310,24 @@ export interface TopicRuleConfig {
    * breaker rule for this topic.
    */
   publishCircuitBreaker?: TopicPublishCircuitBreakerConfig;
+  /**
+   * Per-topic delayed-delivery capacity budget (EB-728), as stored
+   * by `setTopicDelayedCapacity`: the maximum number of pending
+   * `publishDelayed` schedules this concrete topic may hold. Pure
+   * data (a non-negative integer), so it round-trips exactly; the
+   * pending schedules themselves and the rejection counters are
+   * runtime state, not configuration, and never travel. Absent
+   * means no budget (unlimited); a registered `0` refuses every
+   * new schedule and is a real rule that must round-trip distinct
+   * from absence, hence the `!== undefined` tests in export/apply.
+   * Applying a tighter budget never evicts schedules already
+   * pending — they drain naturally (setter semantics). The
+   * bus-wide budget (`setDelayedCapacity`, EB-384, restorable from
+   * its construction option) and the per-key budget
+   * (`setKeyDelayedCapacity`, EB-389) are separate layers and are
+   * not snapshotted here.
+   */
+  topicDelayedCapacity?: number;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -816,6 +835,16 @@ function assertTopicRule(rule: unknown, where: string): void {
       );
     }
   }
+  if (r.topicDelayedCapacity !== undefined) {
+    // Mirrors `setTopicDelayedCapacity`: a non-negative integer.
+    // 0 is legal — it refuses every new schedule — and distinct
+    // from absence (unlimited).
+    if (!Number.isInteger(r.topicDelayedCapacity) || (r.topicDelayedCapacity as number) < 0) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.topicDelayedCapacity must be a non-negative integer`,
+      );
+    }
+  }
   if (r.retainedTtlMs !== undefined) {
     assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
     if ((r.retainedTtlMs as number) < 0) {
@@ -896,6 +925,7 @@ export function diffConfigSnapshots(
     // pins its topic against that very move.
     'topicDurableLogMaxAgeMs',
     'publishCircuitBreaker',
+    'topicDelayedCapacity',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;

@@ -7090,7 +7090,16 @@ live gate state or counters; records materialized from the bus-level
 default (`setDefaultPublishCircuitBreaker`) and the default itself are
 not snapshotted, and applying new thresholds to an already-armed
 breaker revises them in place so an open breaker stays open with its
-counters intact — and the tenant namespace quota rules
+counters intact — and the per-topic delayed-delivery capacity
+budget `topicDelayedCapacity` — the `setTopicDelayedCapacity`
+pending-`publishDelayed` budget for one concrete topic, EB-728, a
+non-negative integer where `0` round-trips as a real
+refuse-every-new-schedule rule distinct from absence (unlimited);
+the pending schedules and rejection counters never travel,
+applying a tighter budget never evicts schedules already pending,
+and the bus-wide (`setDelayedCapacity`) and per-key
+(`setKeyDelayedCapacity`) budgets are not snapshotted — and the
+tenant namespace quota rules
 `namespaceQuotas` — the `setNamespaceQuota`
 `{ namespace, pattern, messageLimit?, byteLimit?, softMessages?,
 softBytes?, windowMs }` rules in registration order (order is
