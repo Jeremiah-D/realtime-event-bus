@@ -217,6 +217,7 @@ import {
   type ConfigChange,
   type ConfigDrift,
   type NamespaceConfig,
+  type NamespaceQuotaConfig,
   type TopicAdmissionDlqConfig,
   type TopicCompressionConfig,
   type TopicLookbackConfig,
@@ -640,6 +641,7 @@ export type {
   ConfigChange,
   ConfigDrift,
   NamespaceConfig,
+  NamespaceQuotaConfig,
   TopicAdmissionDlqConfig,
   TopicAliasConfig,
   TopicCompressionConfig,
@@ -88453,6 +88455,24 @@ export class EventBus {
     )) {
       namespaces[prefix] = { allowPublish: ns.allowPublish, allowSubscribe: ns.allowSubscribe };
     }
+    // Tenant namespace quota rules in registration order — order is
+    // priority (the earliest-registered matching pattern wins), so
+    // unlike the sorted sections above this list is never re-sorted.
+    // Limits/thresholds only, with the setter's windowMs default
+    // already materialized; accumulated usage, buckets, and
+    // shed/warning counters are runtime state and never travel.
+    const namespaceQuotas: NamespaceQuotaConfig[] = [];
+    for (const rule of this.tenantQuotaRules.values()) {
+      namespaceQuotas.push({
+        namespace: rule.namespace,
+        pattern: rule.pattern,
+        ...(rule.messageLimit === undefined ? {} : { messageLimit: rule.messageLimit }),
+        ...(rule.byteLimit === undefined ? {} : { byteLimit: rule.byteLimit }),
+        ...(rule.softMessages === undefined ? {} : { softMessages: rule.softMessages }),
+        ...(rule.softBytes === undefined ? {} : { softBytes: rule.softBytes }),
+        windowMs: rule.windowMs,
+      });
+    }
     const publisherRateLimits: Record<string, TopicRateLimitConfig> = {};
     for (const [id, rule] of [...this.publisherRateLimitRules.entries()].sort(([a], [b]) =>
       a < b ? -1 : a > b ? 1 : 0,
@@ -88464,6 +88484,7 @@ export class EventBus {
       exportedAt: this.now(),
       acl: this.getAclRules(),
       namespaces,
+      namespaceQuotas,
       publisherRateLimits,
       ...(this.durableLogMaxAgeMs === undefined ? {} : { durableLogMaxAgeMs: this.durableLogMaxAgeMs }),
       topicRules,
@@ -88595,6 +88616,51 @@ export class EventBus {
           allowPublish: cfg.allowPublish,
           allowSubscribe: cfg.allowSubscribe,
         });
+        return;
+      }
+      case 'namespaceQuota': {
+        if (path === 'namespaceQuotas') {
+          // Pure registration-order change: re-sequence the live
+          // table to the snapshot's key order. The rule records
+          // themselves move as-is, so accumulated usage, buckets,
+          // and shed/warning counters survive the reorder; any live
+          // rule the key list does not name (none, after the
+          // per-rule changes) keeps its relative order at the tail.
+          const order = after as { namespace: string; pattern: string }[];
+          const reordered = new Map<string, TenantQuotaRule>();
+          for (const q of order) {
+            const key = `${q.namespace}\0${q.pattern}`;
+            const rule = this.tenantQuotaRules.get(key);
+            if (rule !== undefined) reordered.set(key, rule);
+          }
+          for (const [key, rule] of this.tenantQuotaRules) {
+            if (!reordered.has(key)) reordered.set(key, rule);
+          }
+          this.tenantQuotaRules.clear();
+          for (const [key, rule] of reordered) this.tenantQuotaRules.set(key, rule);
+          return;
+        }
+        if (after === undefined) {
+          const removed = change.before as NamespaceQuotaConfig;
+          this.clearNamespaceQuota(removed.namespace, removed.pattern, 'config-apply');
+          return;
+        }
+        const quota = after as NamespaceQuotaConfig;
+        // Through the setter, so validation applies unchanged and a
+        // revision of a live rule preserves its accumulated usage
+        // and counters (the window is never reset by a restore).
+        this.setNamespaceQuota(
+          quota.namespace,
+          quota.pattern,
+          {
+            messageLimit: quota.messageLimit,
+            byteLimit: quota.byteLimit,
+            softMessages: quota.softMessages,
+            softBytes: quota.softBytes,
+            windowMs: quota.windowMs,
+          },
+          'config-apply',
+        );
         return;
       }
       case 'publisherRateLimit': {

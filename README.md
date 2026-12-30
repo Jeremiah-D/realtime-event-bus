@@ -7090,7 +7090,18 @@ live gate state or counters; records materialized from the bus-level
 default (`setDefaultPublishCircuitBreaker`) and the default itself are
 not snapshotted, and applying new thresholds to an already-armed
 breaker revises them in place so an open breaker stays open with its
-counters intact)
+counters intact — and the tenant namespace quota rules
+`namespaceQuotas` — the `setNamespaceQuota`
+`{ namespace, pattern, messageLimit?, byteLimit?, softMessages?,
+softBytes?, windowMs }` rules in registration order (order is
+priority: the earliest-registered matching pattern wins, and a
+`'*'`-namespace or soft-threshold-only rule round-trips as
+registered), EB-726, limits only with the `windowMs` default
+materialized, never the accumulated usage, buckets, or
+shed/warning counters; applying revised limits to a live rule
+preserves its usage so a tightened limit bites immediately, rules
+absent from the snapshot are cleared, and a pure registration-order
+change is reported and applied as its own `namespaceQuotas` change)
 export as one JSON-safe snapshot (`v: 1`).
 
 ```ts

@@ -11,7 +11,8 @@
  * rule tables.
  *
  * What a snapshot covers (exactly the operator surface named by EB-91):
- * - global: ACL rules, namespace registrations, per-publisher rate
+ * - global: ACL rules, namespace registrations, tenant namespace
+ *   quota rules (`namespaceQuotas`, EB-726), per-publisher rate
  *   limits, durable-log retention (`durableLogMaxAgeMs`);
  * - per topic pattern: TTL, retained-message rule, publish rate limit,
  *   max subscribers, allowed lateness, compression rule, signing-key
@@ -49,6 +50,7 @@
  */
 
 import type { AclRule } from './bus.ts';
+import { validateNamespacePrefix } from './namespace.ts';
 
 /** Snapshot format version. Bumped only for breaking schema changes. */
 export const BUS_CONFIG_SNAPSHOT_VERSION = 1;
@@ -316,6 +318,38 @@ export interface NamespaceConfig {
 }
 
 /**
+ * Tenant namespace quota rule, as stored by `setNamespaceQuota`
+ * (EB-162): a per-tenant publish budget over a sliding window, keyed
+ * by `(namespace, pattern)`. Pure data — the limits/thresholds only,
+ * never the accumulated usage, buckets, or shed/warning counters — so
+ * it round-trips in a snapshot (EB-726). At least one of
+ * `messageLimit` / `byteLimit` / `softMessages` / `softBytes` is
+ * present (the setter's requirement); `windowMs` is always present
+ * because export materializes the setter's 60000 default, so a
+ * snapshot always states the exact window it restores. The
+ * `namespace` may be `'*'` (matches every namespace, including the
+ * global bus). Registration order is part of the configuration —
+ * between matching patterns the earliest-registered rule wins — so
+ * snapshot rule lists are ordered, never sorted.
+ */
+export interface NamespaceQuotaConfig {
+  /** Tenant namespace this rule scopes (`'*'` matches every namespace). */
+  namespace: string;
+  /** Topic pattern matched against the namespace-resolved concrete topic. */
+  pattern: string;
+  /** Hard limit: admitted publishes per window (non-negative integer). */
+  messageLimit?: number;
+  /** Hard limit: admitted payload bytes per window (non-negative integer). */
+  byteLimit?: number;
+  /** Soft threshold: admitted publishes per window that warn (non-negative integer). */
+  softMessages?: number;
+  /** Soft threshold: admitted payload bytes per window that warn (non-negative integer). */
+  softBytes?: number;
+  /** Sliding window length in milliseconds (positive finite, default materialized). */
+  windowMs: number;
+}
+
+/**
  * A declarative snapshot of the bus's configuration. JSON-safe by
  * construction (validated by `assertValidSnapshot`), so it can be
  * written to disk, checked into version control, or shipped to another
@@ -327,6 +361,18 @@ export interface BusConfigSnapshot {
   exportedAt: number;
   acl: AclRule[];
   namespaces: Record<string, NamespaceConfig>;
+  /**
+   * Tenant namespace quota rules (EB-726) in registration order —
+   * order is priority, so the list is never sorted. Export always
+   * writes the section (empty when no rule is registered). Absent
+   * only in snapshots written before EB-726; applying such a
+   * snapshot treats the section as empty, so live rules absent from
+   * the snapshot are cleared, exactly like a rule kind missing from
+   * an old snapshot's `topicRules`. Usage/buckets/shed/warning state
+   * never travels: applying revised limits to a live rule preserves
+   * its accumulated usage and counters.
+   */
+  namespaceQuotas?: NamespaceQuotaConfig[];
   publisherRateLimits: Record<string, TopicRateLimitConfig>;
   /** Absent when no retention policy is configured. */
   durableLogMaxAgeMs?: number;
@@ -337,6 +383,7 @@ export interface BusConfigSnapshot {
 export type ConfigChangeKind =
   | 'acl'
   | 'namespace'
+  | 'namespaceQuota'
   | 'publisherRateLimit'
   | 'retention'
   | 'topicRule';
@@ -345,8 +392,11 @@ export type ConfigChangeKind =
  * One atomic configuration change between two snapshots.
  * `before`/`after` are `undefined` for removals/additions respectively.
  * `path` is a stable dotted address, e.g. `acl`,
- * `namespaces["t1"]`, `publisherRateLimits["svc-a"]`,
- * `durableLogMaxAgeMs`, `topicRules["market.**"].ttlMs`.
+ * `namespaces["t1"]`, `namespaceQuotas["t1"]["t1/orders.**"]` (a bare
+ * `namespaceQuotas` path is a pure registration-order change, whose
+ * `before`/`after` are the ordered `{ namespace, pattern }` key
+ * lists), `publisherRateLimits["svc-a"]`, `durableLogMaxAgeMs`,
+ * `topicRules["market.**"].ttlMs`.
  */
 export interface ConfigChange {
   path: string;
@@ -486,6 +536,73 @@ export function assertValidSnapshot(snapshot: unknown): asserts snapshot is BusC
         `invalid bus config snapshot: namespaces[${JSON.stringify(prefix)}] must have boolean allowPublish/allowSubscribe`,
       );
     }
+  }
+  if (snapshot.namespaceQuotas !== undefined) {
+    if (!Array.isArray(snapshot.namespaceQuotas)) {
+      throw new TypeError('invalid bus config snapshot: namespaceQuotas must be an array');
+    }
+    const seen = new Set<string>();
+    snapshot.namespaceQuotas.forEach((rule, i) => {
+      assertNamespaceQuota(rule, `namespaceQuotas[${i}]`);
+      const q = rule as NamespaceQuotaConfig;
+      const key = `${q.namespace}\0${q.pattern}`;
+      if (seen.has(key)) {
+        throw new RangeError(
+          `invalid bus config snapshot: namespaceQuotas[${i}] duplicates the (namespace, pattern) rule ` +
+            `(${JSON.stringify(q.namespace)}, ${JSON.stringify(q.pattern)})`,
+        );
+      }
+      seen.add(key);
+    });
+  }
+}
+
+function assertNamespaceQuota(rule: unknown, where: string): void {
+  // Mirrors `setNamespaceQuota`: a non-empty namespace (`'*'` allowed,
+  // otherwise a valid namespace prefix) and pattern, at least one
+  // limit/threshold, every limit/threshold a non-negative integer,
+  // and a positive finite window (required — export materializes the
+  // setter's default, so a snapshot always states its window).
+  if (!isRecord(rule)) throw new TypeError(`invalid bus config snapshot: ${where} must be an object`);
+  const q = rule as Record<string, unknown>;
+  if (typeof q.namespace !== 'string' || q.namespace.length === 0) {
+    throw new RangeError(
+      `invalid bus config snapshot: ${where}.namespace must be a non-empty string`,
+    );
+  }
+  if (q.namespace !== '*') {
+    try {
+      validateNamespacePrefix(q.namespace);
+    } catch {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.namespace must be '*' or a valid namespace prefix`,
+      );
+    }
+  }
+  if (typeof q.pattern !== 'string' || q.pattern.length === 0) {
+    throw new RangeError(`invalid bus config snapshot: ${where}.pattern must be a non-empty string`);
+  }
+  let anyLimit = false;
+  for (const key of ['messageLimit', 'byteLimit', 'softMessages', 'softBytes'] as const) {
+    if (q[key] === undefined) continue;
+    anyLimit = true;
+    if (!Number.isInteger(q[key]) || (q[key] as number) < 0) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.${key} must be a non-negative integer`,
+      );
+    }
+  }
+  if (!anyLimit) {
+    throw new RangeError(
+      `invalid bus config snapshot: ${where} requires at least one of ` +
+        'messageLimit/byteLimit/softMessages/softBytes',
+    );
+  }
+  assertFiniteNumber(q.windowMs, `${where}.windowMs`);
+  if ((q.windowMs as number) <= 0) {
+    throw new RangeError(
+      `invalid bus config snapshot: ${where}.windowMs must be a positive finite number`,
+    );
   }
 }
 
@@ -719,7 +836,8 @@ function assertTopicRule(rule: unknown, where: string): void {
 /**
  * Computes the granular change list that turns `before` into `after`.
  * Pure — no bus access. Changes are ordered: global sections first
- * (acl, namespaces, publisher rate limits, retention), then per-topic
+ * (acl, namespaces, namespace quotas, publisher rate limits,
+ * retention), then per-topic
  * rules in sorted pattern order with a stable per-rule key order, so
  * application order is deterministic.
  */
@@ -732,6 +850,7 @@ export function diffConfigSnapshots(
     changes.push({ path: 'acl', kind: 'acl', before: before.acl, after: after.acl });
   }
   diffRecords(before.namespaces, after.namespaces, 'namespaces', 'namespace', changes);
+  diffNamespaceQuotas(before.namespaceQuotas ?? [], after.namespaceQuotas ?? [], changes);
   diffRecords(
     before.publisherRateLimits,
     after.publisherRateLimits,
@@ -795,6 +914,59 @@ export function diffConfigSnapshots(
     }
   }
   return changes;
+}
+
+/**
+ * Diffs the tenant namespace quota rule lists. Per-rule changes come
+ * first — additions/revisions in `after` (registration) order, then
+ * removals in `before` order — keyed by `(namespace, pattern)`.
+ * Registration order is priority, so order itself is configuration:
+ * when applying those per-rule changes through the setters would not
+ * land on `after`'s order (a pure reorder, or a new rule inserted
+ * ahead of surviving ones — the setter only ever appends), a final
+ * bare-`namespaceQuotas` order change carries the ordered key lists
+ * so apply can re-sequence the live table without touching any
+ * rule's accumulated usage.
+ */
+function diffNamespaceQuotas(
+  before: NamespaceQuotaConfig[],
+  after: NamespaceQuotaConfig[],
+  changes: ConfigChange[],
+): void {
+  const keyOf = (q: NamespaceQuotaConfig): string => `${q.namespace}\0${q.pattern}`;
+  const pathOf = (q: NamespaceQuotaConfig): string =>
+    `namespaceQuotas[${JSON.stringify(q.namespace)}][${JSON.stringify(q.pattern)}]`;
+  const beforeByKey = new Map(before.map((q) => [keyOf(q), q]));
+  const afterKeys = new Set(after.map(keyOf));
+  for (const q of after) {
+    const b = beforeByKey.get(keyOf(q));
+    if (!configValueEqual(b, q)) {
+      changes.push({ path: pathOf(q), kind: 'namespaceQuota', before: b, after: q });
+    }
+  }
+  for (const q of before) {
+    if (!afterKeys.has(keyOf(q))) {
+      changes.push({ path: pathOf(q), kind: 'namespaceQuota', before: q, after: undefined });
+    }
+  }
+  // The order the per-rule changes alone would produce: surviving
+  // rules keep their slots (a revision replaces in place), removals
+  // drop out, additions append in `after` order.
+  const landed = [
+    ...before.filter((q) => afterKeys.has(keyOf(q))).map(keyOf),
+    ...after.filter((q) => !beforeByKey.has(keyOf(q))).map(keyOf),
+  ];
+  const wanted = after.map(keyOf);
+  if (!configValueEqual(landed, wanted)) {
+    const keysOf = (rules: NamespaceQuotaConfig[]) =>
+      rules.map((q) => ({ namespace: q.namespace, pattern: q.pattern }));
+    changes.push({
+      path: 'namespaceQuotas',
+      kind: 'namespaceQuota',
+      before: keysOf(before),
+      after: keysOf(after),
+    });
+  }
 }
 
 function diffRecords(
