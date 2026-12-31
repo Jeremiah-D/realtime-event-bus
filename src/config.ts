@@ -12,8 +12,9 @@
  *
  * What a snapshot covers (exactly the operator surface named by EB-91):
  * - global: ACL rules, namespace registrations, tenant namespace
- *   quota rules (`namespaceQuotas`, EB-726), per-publisher rate
- *   limits, durable-log retention (`durableLogMaxAgeMs`);
+ *   quota rules (`namespaceQuotas`, EB-726), per-key delayed-delivery
+ *   priority rules (`delayedKeyPriorities`, EB-730), per-publisher
+ *   rate limits, durable-log retention (`durableLogMaxAgeMs`);
  * - per topic pattern: TTL, retained-message rule, publish rate limit,
  *   max subscribers, allowed lateness, compression rule, signing-key
  *   *metadata* (key ids + grace window — never key material), topic
@@ -272,7 +273,10 @@ export interface TopicRuleConfig {
    * round-trip distinct from absence, hence the `!== undefined`
    * tests in export/apply. The key-level form
    * (`setDelayedPriorityByKey`, EB-253) is a separate rule table
-   * and is not snapshotted here.
+   * and travels as the top-level `delayedKeyPriorities` list
+   * (EB-730), not nested here — cross-pattern registration order
+   * decides which wildcard rule wins, and a per-pattern record
+   * could not carry it.
    */
   delayedTopicPriority?: number;
   /**
@@ -387,6 +391,30 @@ export interface NamespaceQuotaConfig {
 }
 
 /**
+ * Per-key delayed-delivery priority rule, as stored by
+ * `setDelayedPriorityByKey` (EB-253): the same-tick fan-out
+ * priority for delayed schedules carrying one compaction key on one
+ * topic or topic pattern, keyed by `(topicPattern, key)`. Pure
+ * data (any finite number — negative and fractional values are
+ * legal, and a registered `0` is a real rule: an exact-topic `0`
+ * still wins over a wildcard rule) — never the pending schedules
+ * or their effective priorities — so it round-trips in a snapshot
+ * (EB-730). Registration order is part of the configuration —
+ * between matching wildcard patterns the earliest-registered rule
+ * wins — so snapshot rule lists are ordered, never sorted, and the
+ * list is top-level rather than nested under `topicRules`, whose
+ * per-pattern diff could not carry cross-pattern order.
+ */
+export interface DelayedKeyPriorityConfig {
+  /** Concrete topic name or wildcard pattern the rule scopes. */
+  topicPattern: string;
+  /** Compaction key the rule applies to. */
+  key: string;
+  /** Same-tick fan-out priority (any finite number; higher fans out first). */
+  priority: number;
+}
+
+/**
  * A declarative snapshot of the bus's configuration. JSON-safe by
  * construction (validated by `assertValidSnapshot`), so it can be
  * written to disk, checked into version control, or shipped to another
@@ -410,6 +438,17 @@ export interface BusConfigSnapshot {
    * its accumulated usage and counters.
    */
   namespaceQuotas?: NamespaceQuotaConfig[];
+  /**
+   * Per-key delayed-delivery priority rules (EB-730) in
+   * registration order — order decides which matching wildcard
+   * rule wins, so the list is never sorted. Export always writes
+   * the section (empty when no rule is registered). Absent only in
+   * snapshots written before EB-730; applying such a snapshot
+   * treats the section as empty, so live rules absent from the
+   * snapshot are cleared, exactly like `namespaceQuotas`. Pending
+   * schedules and effective priorities never travel.
+   */
+  delayedKeyPriorities?: DelayedKeyPriorityConfig[];
   publisherRateLimits: Record<string, TopicRateLimitConfig>;
   /** Absent when no retention policy is configured. */
   durableLogMaxAgeMs?: number;
@@ -421,6 +460,7 @@ export type ConfigChangeKind =
   | 'acl'
   | 'namespace'
   | 'namespaceQuota'
+  | 'delayedKeyPriority'
   | 'publisherRateLimit'
   | 'retention'
   | 'topicRule';
@@ -432,7 +472,11 @@ export type ConfigChangeKind =
  * `namespaces["t1"]`, `namespaceQuotas["t1"]["t1/orders.**"]` (a bare
  * `namespaceQuotas` path is a pure registration-order change, whose
  * `before`/`after` are the ordered `{ namespace, pattern }` key
- * lists), `publisherRateLimits["svc-a"]`, `durableLogMaxAgeMs`,
+ * lists), `delayedKeyPriorities["orders.*"]["k-1"]` (a bare
+ * `delayedKeyPriorities` path is likewise a pure registration-order
+ * change, whose `before`/`after` are the ordered
+ * `{ topicPattern, key }` lists), `publisherRateLimits["svc-a"]`,
+ * `durableLogMaxAgeMs`,
  * `topicRules["market.**"].ttlMs`.
  */
 export interface ConfigChange {
@@ -592,6 +636,42 @@ export function assertValidSnapshot(snapshot: unknown): asserts snapshot is BusC
       seen.add(key);
     });
   }
+  if (snapshot.delayedKeyPriorities !== undefined) {
+    if (!Array.isArray(snapshot.delayedKeyPriorities)) {
+      throw new TypeError('invalid bus config snapshot: delayedKeyPriorities must be an array');
+    }
+    const seen = new Set<string>();
+    snapshot.delayedKeyPriorities.forEach((rule, i) => {
+      assertDelayedKeyPriority(rule, `delayedKeyPriorities[${i}]`);
+      const r = rule as DelayedKeyPriorityConfig;
+      const key = JSON.stringify([r.topicPattern, r.key]);
+      if (seen.has(key)) {
+        throw new RangeError(
+          `invalid bus config snapshot: delayedKeyPriorities[${i}] duplicates the ` +
+            `(topicPattern, key) rule (${JSON.stringify(r.topicPattern)}, ` +
+            `${JSON.stringify(r.key)})`,
+        );
+      }
+      seen.add(key);
+    });
+  }
+}
+
+function assertDelayedKeyPriority(rule: unknown, where: string): void {
+  // Mirrors `setDelayedPriorityByKey`: a non-empty topic pattern and
+  // key, and any finite priority (negative and fractional values
+  // are legal; a registered 0 is a real rule, not an absence).
+  if (!isRecord(rule)) throw new TypeError(`invalid bus config snapshot: ${where} must be an object`);
+  const r = rule as Record<string, unknown>;
+  if (typeof r.topicPattern !== 'string' || r.topicPattern.length === 0) {
+    throw new RangeError(
+      `invalid bus config snapshot: ${where}.topicPattern must be a non-empty string`,
+    );
+  }
+  if (typeof r.key !== 'string' || r.key.length === 0) {
+    throw new RangeError(`invalid bus config snapshot: ${where}.key must be a non-empty string`);
+  }
+  assertFiniteNumber(r.priority, `${where}.priority`);
 }
 
 function assertNamespaceQuota(rule: unknown, where: string): void {
@@ -912,8 +992,8 @@ function assertTopicRule(rule: unknown, where: string): void {
 /**
  * Computes the granular change list that turns `before` into `after`.
  * Pure — no bus access. Changes are ordered: global sections first
- * (acl, namespaces, namespace quotas, publisher rate limits,
- * retention), then per-topic
+ * (acl, namespaces, namespace quotas, delayed key priorities,
+ * publisher rate limits, retention), then per-topic
  * rules in sorted pattern order with a stable per-rule key order, so
  * application order is deterministic.
  */
@@ -927,6 +1007,11 @@ export function diffConfigSnapshots(
   }
   diffRecords(before.namespaces, after.namespaces, 'namespaces', 'namespace', changes);
   diffNamespaceQuotas(before.namespaceQuotas ?? [], after.namespaceQuotas ?? [], changes);
+  diffDelayedKeyPriorities(
+    before.delayedKeyPriorities ?? [],
+    after.delayedKeyPriorities ?? [],
+    changes,
+  );
   diffRecords(
     before.publisherRateLimits,
     after.publisherRateLimits,
@@ -1041,6 +1126,61 @@ function diffNamespaceQuotas(
     changes.push({
       path: 'namespaceQuotas',
       kind: 'namespaceQuota',
+      before: keysOf(before),
+      after: keysOf(after),
+    });
+  }
+}
+
+/**
+ * Diffs the per-key delayed-delivery priority rule lists. Per-rule
+ * changes come first — additions/revisions in `after`
+ * (registration) order, then removals in `before` order — keyed by
+ * `(topicPattern, key)`. Registration order decides which matching
+ * wildcard rule wins, so order itself is configuration: when
+ * applying those per-rule changes through the setters would not
+ * land on `after`'s order (a pure reorder, or a new rule inserted
+ * ahead of surviving ones — the setter only ever appends), a final
+ * bare-`delayedKeyPriorities` order change carries the ordered key
+ * lists so apply can re-sequence the live table without touching
+ * any rule's priority value.
+ */
+function diffDelayedKeyPriorities(
+  before: DelayedKeyPriorityConfig[],
+  after: DelayedKeyPriorityConfig[],
+  changes: ConfigChange[],
+): void {
+  const keyOf = (r: DelayedKeyPriorityConfig): string =>
+    JSON.stringify([r.topicPattern, r.key]);
+  const pathOf = (r: DelayedKeyPriorityConfig): string =>
+    `delayedKeyPriorities[${JSON.stringify(r.topicPattern)}][${JSON.stringify(r.key)}]`;
+  const beforeByKey = new Map(before.map((r) => [keyOf(r), r]));
+  const afterKeys = new Set(after.map(keyOf));
+  for (const r of after) {
+    const b = beforeByKey.get(keyOf(r));
+    if (!configValueEqual(b, r)) {
+      changes.push({ path: pathOf(r), kind: 'delayedKeyPriority', before: b, after: r });
+    }
+  }
+  for (const r of before) {
+    if (!afterKeys.has(keyOf(r))) {
+      changes.push({ path: pathOf(r), kind: 'delayedKeyPriority', before: r, after: undefined });
+    }
+  }
+  // The order the per-rule changes alone would produce: surviving
+  // rules keep their slots (a revision replaces in place), removals
+  // drop out, additions append in `after` order.
+  const landed = [
+    ...before.filter((r) => afterKeys.has(keyOf(r))).map(keyOf),
+    ...after.filter((r) => !beforeByKey.has(keyOf(r))).map(keyOf),
+  ];
+  const wanted = after.map(keyOf);
+  if (!configValueEqual(landed, wanted)) {
+    const keysOf = (rules: DelayedKeyPriorityConfig[]) =>
+      rules.map((r) => ({ topicPattern: r.topicPattern, key: r.key }));
+    changes.push({
+      path: 'delayedKeyPriorities',
+      kind: 'delayedKeyPriority',
       before: keysOf(before),
       after: keysOf(after),
     });

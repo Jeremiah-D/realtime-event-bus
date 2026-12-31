@@ -216,6 +216,7 @@ import {
   type ConfigApplyResult,
   type ConfigChange,
   type ConfigDrift,
+  type DelayedKeyPriorityConfig,
   type NamespaceConfig,
   type NamespaceQuotaConfig,
   type TopicAdmissionDlqConfig,
@@ -640,6 +641,7 @@ export type {
   ConfigApplyResult,
   ConfigChange,
   ConfigDrift,
+  DelayedKeyPriorityConfig,
   NamespaceConfig,
   NamespaceQuotaConfig,
   TopicAdmissionDlqConfig,
@@ -88507,6 +88509,18 @@ export class EventBus {
         windowMs: rule.windowMs,
       });
     }
+    // Per-key delayed-delivery priority rules in registration
+    // order — order decides which matching wildcard rule wins, so
+    // unlike the sorted sections above this list is never
+    // re-sorted. The live table keys each rule by the JSON
+    // `[topicPattern, key]` pair; split it back out here. Pending
+    // schedules and effective priorities are runtime state and
+    // never travel.
+    const delayedKeyPriorities: DelayedKeyPriorityConfig[] = [];
+    for (const [pair, priority] of this.delayedKeyPriorities) {
+      const [topicPattern, key] = JSON.parse(pair) as [string, string];
+      delayedKeyPriorities.push({ topicPattern, key, priority });
+    }
     const publisherRateLimits: Record<string, TopicRateLimitConfig> = {};
     for (const [id, rule] of [...this.publisherRateLimitRules.entries()].sort(([a], [b]) =>
       a < b ? -1 : a > b ? 1 : 0,
@@ -88519,6 +88533,7 @@ export class EventBus {
       acl: this.getAclRules(),
       namespaces,
       namespaceQuotas,
+      delayedKeyPriorities,
       publisherRateLimits,
       ...(this.durableLogMaxAgeMs === undefined ? {} : { durableLogMaxAgeMs: this.durableLogMaxAgeMs }),
       topicRules,
@@ -88695,6 +88710,41 @@ export class EventBus {
           },
           'config-apply',
         );
+        return;
+      }
+      case 'delayedKeyPriority': {
+        if (path === 'delayedKeyPriorities') {
+          // Pure registration-order change: re-sequence the live
+          // table to the snapshot's key order. Priority values move
+          // as-is — only which matching wildcard rule wins can
+          // change; any live rule the key list does not name
+          // (none, after the per-rule changes) keeps its relative
+          // order at the tail.
+          const order = after as { topicPattern: string; key: string }[];
+          const reordered = new Map<string, number>();
+          for (const r of order) {
+            const pair = JSON.stringify([r.topicPattern, r.key]);
+            const priority = this.delayedKeyPriorities.get(pair);
+            if (priority !== undefined) reordered.set(pair, priority);
+          }
+          for (const [pair, priority] of this.delayedKeyPriorities) {
+            if (!reordered.has(pair)) reordered.set(pair, priority);
+          }
+          this.delayedKeyPriorities.clear();
+          for (const [pair, priority] of reordered) {
+            this.delayedKeyPriorities.set(pair, priority);
+          }
+          return;
+        }
+        if (after === undefined) {
+          const removed = change.before as DelayedKeyPriorityConfig;
+          this.clearDelayedPriorityByKey(removed.topicPattern, removed.key);
+          return;
+        }
+        const rule = after as DelayedKeyPriorityConfig;
+        // Through the setter, so validation applies unchanged; a
+        // registered 0 installs as a real rule, never a removal.
+        this.setDelayedPriorityByKey(rule.topicPattern, rule.key, rule.priority);
         return;
       }
       case 'publisherRateLimit': {

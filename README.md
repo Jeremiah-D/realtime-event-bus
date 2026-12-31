@@ -7073,8 +7073,18 @@ priority rule `delayedTopicPriority` — the
 `setDelayedTopicPriority` same-tick fan-out priority, EB-676, any
 finite number with negative values legal and a registered `0`
 round-tripping as a real rule distinct from absence; the pending
-delayed schedules themselves never travel, and the key-level form
-`setDelayedPriorityByKey` is not snapshotted — and the per-topic
+delayed schedules themselves never travel — and the key-level
+delayed-delivery priority rules `delayedKeyPriorities` — the
+`setDelayedPriorityByKey` `{ topicPattern, key, priority }` rules
+in registration order (order decides which matching wildcard rule
+wins, so the list is top-level and never sorted; a key rule still
+overrides the topic-level `delayedTopicPriority` for its
+schedules), EB-730, any finite number with negative and fractional
+values legal and a registered `0` round-tripping as a real rule;
+the pending schedules and effective priorities never travel, rules
+absent from the snapshot are cleared, and a pure registration-order
+change is reported and applied as its own `delayedKeyPriorities`
+change — and the per-topic
 durable-log age-retention override `topicDurableLogMaxAgeMs` — the
 `setTopicDurableLogMaxAgeMs` bound pinning one concrete topic
 against later moves of the bus-global `durableLogMaxAgeMs`, EB-678,
