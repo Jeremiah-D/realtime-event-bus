@@ -33,7 +33,8 @@
  *   age-retention override (`topicDurableLogMaxAgeMs`, EB-678),
  *   per-topic publish circuit breaker rule (`publishCircuitBreaker`,
  *   EB-725), per-topic delayed-delivery capacity budget
- *   (`topicDelayedCapacity`, EB-728).
+ *   (`topicDelayedCapacity`, EB-728), per-topic durable-log
+   retained-entry override (`topicDurableLogMaxEntries`, EB-731).
  *   The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
@@ -292,10 +293,11 @@ export interface TopicRuleConfig {
    * bound. Applying an override (or clearing one) requires the
    * target bus to have a durable log — without one the setter
    * throws and the apply rolls back (fail-closed) rather than
-   * silently dropping the pin. The other per-topic durable-log
-   * dimensions (entry/byte bounds, dedup, rotation, readback,
-   * retained segments) are separate rule tables and are not
-   * snapshotted here.
+   * silently dropping the pin. The retained-entry dimension
+   * travels as `topicDurableLogMaxEntries` below (EB-731); the
+   * other per-topic durable-log dimensions (byte bound, dedup,
+   * rotation, readback, retained segments) are separate rule
+   * tables and are not snapshotted here.
    */
   topicDurableLogMaxAgeMs?: number;
   /**
@@ -350,6 +352,30 @@ export interface TopicRuleConfig {
    * pending — they drain naturally (setter semantics).
    */
   keyDelayedCapacity?: Record<string, number>;
+  /**
+   * Per-topic durable-log retained-entry override (EB-731), as
+   * stored by `setTopicDurableLogMaxEntriesPerTopic`: this concrete
+   * topic's own retained-entry bound, pinned so later moves of the
+   * bus-global entry bound (`setDurableLogMaxEntriesPerTopic`,
+   * EB-322) do not move it. The field name deliberately drops the
+   * `PerTopic` suffix of the global bound so the two layers never
+   * collide in a diff path. Pure data (a positive integer), so it
+   * round-trips exactly; the already-evicted history is log state,
+   * not configuration, and never travels, and applying a tighter
+   * bound does not force an immediate compact (the next
+   * append-triggered compact enforces it — setter semantics).
+   * Absent means no override — the topic follows the live global
+   * bound. Applying an override (or clearing one) requires the
+   * target bus to have a durable log — without one the setter
+   * throws and the apply rolls back (fail-closed) rather than
+   * silently dropping the pin. The bus-wide entry bound itself is
+   * a separate layer (restorable from its construction option)
+   * and is not snapshotted here; the other per-topic durable-log
+   * dimensions (byte bound, dedup, rotation, readback, retained
+   * segments) are separate rule tables and are not snapshotted
+   * here either.
+   */
+  topicDurableLogMaxEntries?: number;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -972,6 +998,16 @@ function assertTopicRule(rule: unknown, where: string): void {
       }
     }
   }
+  if (r.topicDurableLogMaxEntries !== undefined) {
+    // Mirrors `setTopicDurableLogMaxEntriesPerTopic`: a positive
+    // integer. The durable-log precondition is the setter's,
+    // enforced at apply time (fail-closed rollback).
+    if (!Number.isInteger(r.topicDurableLogMaxEntries) || (r.topicDurableLogMaxEntries as number) < 1) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.topicDurableLogMaxEntries must be a positive integer`,
+      );
+    }
+  }
   if (r.retainedTtlMs !== undefined) {
     assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
     if ((r.retainedTtlMs as number) < 0) {
@@ -1059,6 +1095,7 @@ export function diffConfigSnapshots(
     'publishCircuitBreaker',
     'topicDelayedCapacity',
     'keyDelayedCapacity',
+    'topicDurableLogMaxEntries',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;

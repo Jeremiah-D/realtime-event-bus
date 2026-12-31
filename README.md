@@ -7092,7 +7092,16 @@ the bound only, never the already-evicted history; applying it to
 a bus without a durable log fails closed and rolls back rather
 than silently dropping the pin, and the global bound lands before
 the override on apply so the pin holds against the restored
-global value — and the per-topic publish circuit breaker rule
+global value — and the per-topic durable-log retained-entry
+override `topicDurableLogMaxEntries` — the
+`setTopicDurableLogMaxEntriesPerTopic` bound pinning one concrete
+topic against later moves of the bus-global entry bound
+(`setDurableLogMaxEntriesPerTopic`), EB-731, a positive integer,
+the bound only, never the already-evicted history; applying it to
+a bus without a durable log fails closed and rolls back rather
+than silently dropping the pin, tightening does not force an
+immediate compact, and the bus-wide entry bound itself is not
+snapshotted — and the per-topic publish circuit breaker rule
 `publishCircuitBreaker` — the `setPublishCircuitBreaker`
 `{ consecutiveShedPublishes, halfOpenProbeIntervalMs }` thresholds with
 the setter's defaults materialized, EB-725, thresholds only, never the

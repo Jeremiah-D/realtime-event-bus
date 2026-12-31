@@ -88307,6 +88307,7 @@ export class EventBus {
       this.topicDurableLogMaxAgeMs,
       this.topicDelayedCapacities,
       this.keyDelayedCapacities,
+      this.topicDurableLogMaxEntriesPerTopic,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -88482,6 +88483,15 @@ export class EventBus {
         rule.keyDelayedCapacity = Object.fromEntries(
           [...keyDelayedCapacity.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
         );
+      }
+      // Direct map read: the snapshot carries the retained-entry
+      // override as registered for this concrete topic, pinned
+      // against the bus-global entry bound (which is not
+      // snapshotted). Already-evicted history is log state and
+      // never exported.
+      const topicDurableLogMaxEntries = this.topicDurableLogMaxEntriesPerTopic.get(pattern);
+      if (topicDurableLogMaxEntries !== undefined) {
+        rule.topicDurableLogMaxEntries = topicDurableLogMaxEntries;
       }
       topicRules[pattern] = rule;
     }
@@ -88964,6 +88974,19 @@ export class EventBus {
         }
         return;
       }
+      case 'topicDurableLogMaxEntries':
+        // One setter for install and clear (`undefined` unpins the
+        // topic back onto the live global entry bound). It throws
+        // without a durable log, so restoring onto a bus that
+        // cannot honour the pin fails the apply and rolls back —
+        // never a silent skip. Tightening does not force an
+        // immediate compact (setter semantics, EB-614).
+        this.setTopicDurableLogMaxEntriesPerTopic(
+          pattern,
+          after as number | undefined,
+          'config-apply',
+        );
+        return;
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;
         if (a === undefined) {
