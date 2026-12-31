@@ -323,11 +323,29 @@ export interface TopicRuleConfig {
    * Applying a tighter budget never evicts schedules already
    * pending — they drain naturally (setter semantics). The
    * bus-wide budget (`setDelayedCapacity`, EB-384, restorable from
-   * its construction option) and the per-key budget
-   * (`setKeyDelayedCapacity`, EB-389) are separate layers and are
-   * not snapshotted here.
+   * its construction option) is a separate layer and is not
+   * snapshotted here; the per-key budget travels as
+   * `keyDelayedCapacity` below (EB-729).
    */
   topicDelayedCapacity?: number;
+  /**
+   * Per-key delayed-delivery capacity budgets (EB-729), as stored
+   * by `setKeyDelayedCapacity`: message key -> maximum number of
+   * pending `publishDelayed` schedules that (this concrete topic,
+   * key) pair may hold. Pure data (non-negative integers), so it
+   * round-trips exactly; the pending schedules themselves and the
+   * rejection counters are runtime state, not configuration, and
+   * never travel. Absent means no per-key budget for this topic
+   * (every key unlimited); a registered `0` refuses every new
+   * schedule for that key and is a real rule that must round-trip
+   * distinct from the key's absence, hence the `!== undefined`
+   * tests in export/apply. An empty record is never written by
+   * export (the live table drops a topic's entry when its last key
+   * clears) and is rejected on apply so it cannot pose as a rule.
+   * Applying a tighter budget never evicts schedules already
+   * pending — they drain naturally (setter semantics).
+   */
+  keyDelayedCapacity?: Record<string, number>;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -845,6 +863,35 @@ function assertTopicRule(rule: unknown, where: string): void {
       );
     }
   }
+  if (r.keyDelayedCapacity !== undefined) {
+    // Mirrors `setKeyDelayedCapacity`: a non-empty record of
+    // non-empty message keys to non-negative integer budgets.
+    // 0 is legal — it refuses every new schedule for that key —
+    // and distinct from the key's absence (unlimited).
+    if (!isRecord(r.keyDelayedCapacity)) {
+      throw new TypeError(
+        `invalid bus config snapshot: ${where}.keyDelayedCapacity must be an object`,
+      );
+    }
+    const entries = Object.entries(r.keyDelayedCapacity);
+    if (entries.length === 0) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.keyDelayedCapacity must not be empty`,
+      );
+    }
+    for (const [key, budget] of entries) {
+      if (key.length === 0) {
+        throw new RangeError(
+          `invalid bus config snapshot: ${where}.keyDelayedCapacity keys must be non-empty strings`,
+        );
+      }
+      if (!Number.isInteger(budget) || (budget as number) < 0) {
+        throw new RangeError(
+          `invalid bus config snapshot: ${where}.keyDelayedCapacity[${JSON.stringify(key)}] must be a non-negative integer`,
+        );
+      }
+    }
+  }
   if (r.retainedTtlMs !== undefined) {
     assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
     if ((r.retainedTtlMs as number) < 0) {
@@ -926,6 +973,7 @@ export function diffConfigSnapshots(
     'topicDurableLogMaxAgeMs',
     'publishCircuitBreaker',
     'topicDelayedCapacity',
+    'keyDelayedCapacity',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;

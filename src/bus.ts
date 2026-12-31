@@ -88304,6 +88304,7 @@ export class EventBus {
       this.delayedTopicPriorities,
       this.topicDurableLogMaxAgeMs,
       this.topicDelayedCapacities,
+      this.keyDelayedCapacities,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -88466,6 +88467,19 @@ export class EventBus {
       const topicDelayedCapacity = this.topicDelayedCapacities.get(pattern);
       if (topicDelayedCapacity !== undefined) {
         rule.topicDelayedCapacity = topicDelayedCapacity;
+      }
+      // Direct nested-map read: the snapshot carries every per-key
+      // budget registered for this concrete topic, keys sorted for
+      // deterministic output, and a registered 0 (refuse every new
+      // schedule for that key) must be written out. The live table
+      // drops a topic's entry when its last key clears, so an
+      // empty record is never written. Pending schedules and
+      // rejection counters never travel.
+      const keyDelayedCapacity = this.keyDelayedCapacities.get(pattern);
+      if (keyDelayedCapacity !== undefined && keyDelayedCapacity.size > 0) {
+        rule.keyDelayedCapacity = Object.fromEntries(
+          [...keyDelayedCapacity.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        );
       }
       topicRules[pattern] = rule;
     }
@@ -88875,6 +88889,31 @@ export class EventBus {
         // they drain naturally (setter semantics, EB-385).
         this.setTopicDelayedCapacity(pattern, after as number | undefined, 'config-apply');
         return;
+      case 'keyDelayedCapacity': {
+        // Whole-table reconcile through the one setter: keys the
+        // snapshot no longer carries clear back to unlimited, and
+        // every carried key installs exactly (`0` is a real
+        // budget, not a removal). Tightening never evicts pending
+        // schedules — they drain naturally (setter semantics,
+        // EB-389). Snapshot validation has already rejected empty
+        // records, empty keys, and non-integer budgets, so no
+        // setter call here can fail part-way.
+        const a = after as Record<string, number> | undefined;
+        const live = this.keyDelayedCapacities.get(pattern);
+        if (live !== undefined) {
+          for (const key of [...live.keys()]) {
+            if (a === undefined || !Object.hasOwn(a, key)) {
+              this.setKeyDelayedCapacity(pattern, key, undefined, 'config-apply');
+            }
+          }
+        }
+        if (a !== undefined) {
+          for (const [key, budget] of Object.entries(a)) {
+            this.setKeyDelayedCapacity(pattern, key, budget, 'config-apply');
+          }
+        }
+        return;
+      }
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;
         if (a === undefined) {

@@ -7096,9 +7096,16 @@ pending-`publishDelayed` budget for one concrete topic, EB-728, a
 non-negative integer where `0` round-trips as a real
 refuse-every-new-schedule rule distinct from absence (unlimited);
 the pending schedules and rejection counters never travel,
-applying a tighter budget never evicts schedules already pending,
-and the bus-wide (`setDelayedCapacity`) and per-key
-(`setKeyDelayedCapacity`) budgets are not snapshotted — and the
+applying a tighter budget never evicts schedules already pending;
+the bus-wide (`setDelayedCapacity`) budget is not snapshotted —
+and the per-key delayed-delivery capacity budgets
+`keyDelayedCapacity` — the `setKeyDelayedCapacity` budgets for one
+concrete topic as a `{ key: budget }` record, EB-729, non-negative
+integers where a key's `0` round-trips as a real
+refuse-every-new-schedule-for-that-key rule distinct from the key's
+absence (unlimited) and an empty record is rejected; the pending
+schedules and rejection counters never travel, and applying a
+tighter budget never evicts schedules already pending — and the
 tenant namespace quota rules
 `namespaceQuotas` — the `setNamespaceQuota`
 `{ namespace, pattern, messageLimit?, byteLimit?, softMessages?,
