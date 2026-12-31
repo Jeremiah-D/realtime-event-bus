@@ -180,6 +180,7 @@ test('CEP: clearSequence removes the pattern', async () => {
     absencePatterns: 0,
     absenceMatches: 0,
     pausedPatterns: 0,
+    keyErrors: 0,
   });
 });
 

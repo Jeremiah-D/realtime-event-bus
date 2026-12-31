@@ -83264,6 +83264,17 @@ export class EventBus {
           .map((j) => ({ joinId: j.joinId, keyErrors: j.keyErrors }));
         return { total: rows.reduce((sum, r) => sum + r.keyErrors, 0), rows };
       })(),
+      // EB-732: CEP sequence-pattern keyOf throws,
+      // filtered from the engine's per-pattern rows —
+      // pattern id/count only, never keys, topics or
+      // payloads; zero passes and the warning is
+      // cumulative while the pattern lives
+      // (clearSequence removes the row). No CEP engine
+      // means no patterns, hence empty rows.
+      cepKeyErrors: (() => {
+        const rows = (this.cep?.keyErrorRows() ?? []).filter((r) => r.keyErrors > 0);
+        return { total: rows.reduce((sum, r) => sum + r.keyErrors, 0), rows };
+      })(),
       otlpExport: {
         spans:
           stats.otlp === undefined

@@ -9222,6 +9222,32 @@ Checks, in order:
   function against the current payload shape,
   confirming via `getStats().joins` that
   `keyErrors` stops growing.
+- `cep-key-errors` — CEP sequence-pattern messages
+  skipped because the pattern's `keyOf` threw warn
+  while any live pattern carries `keyErrors > 0`
+  (assembled from the CEP engine's per-pattern rows;
+  the summed total is `getStats().cep.keyErrors`):
+  each throw is error-isolated and the pattern skips
+  that message wholesale — its partials do not
+  advance — so sequence matches are silently fewer,
+  or never complete, than the input topics imply,
+  the classic symptom of a payload-shape change
+  breaking the extractor's assumptions. Distinct
+  from `stream-join-key-errors`, which grades a
+  dual-stream join's `on` key function skipping one
+  arrival. The count accumulates while the pattern
+  lives and does not fall back when payloads heal;
+  a paused pattern is not observed, so its count
+  does not grow, and it clears only when
+  `clearSequence` removes the pattern; never a
+  failure, and empty/all-zero rows pass while an
+  absent field (old snapshot) passes. The detail
+  lists at most five patterns (pattern id and count
+  only — never keys, topics or payloads) plus an
+  overflow count, and the suggestion points at
+  checking `keyOf` against the current payload
+  shape, confirming via `getStats().cep.keyErrors`
+  that the count stops growing.
 
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is

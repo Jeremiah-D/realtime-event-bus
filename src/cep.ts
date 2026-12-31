@@ -200,6 +200,15 @@ export interface CepStats {
   absenceMatches: number;
   /** Patterns currently paused (EB-381). */
   pausedPatterns: number;
+  /**
+   * Messages skipped because a pattern's `keyOf` threw (EB-732),
+   * summed over live patterns: the throw is error-isolated and the
+   * pattern skips the message wholesale, so a payload-shape change
+   * breaking the extractor silently shrinks (or ends) sequence
+   * matching. Cumulative while the pattern lives; `clearSequence`
+   * removing the pattern removes its share.
+   */
+  keyErrors: number;
 }
 
 const PATTERN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -259,6 +268,13 @@ interface CompiledPattern {
    * evaluation — until resumed. Set at define time to `false`.
    */
   paused: boolean;
+  /**
+   * Messages this pattern skipped because `keyOf` threw (EB-732).
+   * Starts at 0, increments in the `observe` catch, and disappears
+   * with the pattern on `clearSequence`. A paused pattern is never
+   * observed, so it does not grow while paused.
+   */
+  keyErrors: number;
 }
 
 export interface CepEngineDeps {
@@ -387,6 +403,7 @@ export class CepEngine {
       partials: new Map(),
       partialCount: 0,
       paused: false,
+      keyErrors: 0,
     });
     return id;
   }
@@ -685,7 +702,9 @@ export class CepEngine {
       } catch {
         // Error-isolated, like every bus observer callback: a broken
         // key extractor skips the pattern for this message, never the
-        // publish path.
+        // publish path. Counted (EB-732) so the doctor can grade it:
+        // the partials do not advance for this message at all.
+        pattern.keyErrors += 1;
         continue;
       }
       const steps = pattern.steps;
@@ -772,10 +791,12 @@ export class CepEngine {
     let partialMatches = 0;
     let absencePatterns = 0;
     let pausedPatterns = 0;
+    let keyErrors = 0;
     for (const pattern of this.patterns.values()) {
       partialMatches += pattern.partialCount;
       if (pattern.steps.some((s) => s.absence)) absencePatterns += 1;
       if (pattern.paused) pausedPatterns += 1;
+      keyErrors += pattern.keyErrors;
     }
     return {
       activePatterns: this.patterns.size,
@@ -784,7 +805,21 @@ export class CepEngine {
       absencePatterns,
       absenceMatches: this.totalAbsenceMatches,
       pausedPatterns,
+      keyErrors,
     };
+  }
+
+  /**
+   * Read-only per-pattern `keyOf`-throw rows (EB-732) for the
+   * doctor's `cep-key-errors` assembly: pattern id and count only —
+   * never keys, topics or payloads. Includes zero-count patterns;
+   * the caller filters.
+   */
+  keyErrorRows(): Array<{ patternId: string; keyErrors: number }> {
+    return [...this.patterns.values()].map((pattern) => ({
+      patternId: pattern.id,
+      keyErrors: pattern.keyErrors,
+    }));
   }
 
   /**

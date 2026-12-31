@@ -163,11 +163,11 @@ test('multiple simultaneously blocked subscribers still only warn, never fail', 
 test('the check sits after replay-throttled-subscribers, before rate-limited-waiting, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 79);
+  assert.equal(names.length, 80);
   assert.equal(
     names.indexOf('blocked-subscribers'),
     names.indexOf('replay-throttled-subscribers') + 1,
   );
   assert.equal(names[names.indexOf('blocked-subscribers') + 1], 'rate-limited-waiting');
-  assert.equal(names[names.length - 1], 'stream-join-key-errors');
+  assert.equal(names[names.length - 1], 'cep-key-errors');
 });

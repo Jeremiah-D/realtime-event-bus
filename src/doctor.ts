@@ -1461,6 +1461,38 @@ export interface DoctorInput {
       keyErrors: number;
     }>;
   };
+  /**
+   * CEP sequence-pattern `keyOf` throws (EB-732),
+   * assembled from the CEP engine's per-pattern rows:
+   * one row per live pattern whose `keyOf` has thrown
+   * (`keyErrors > 0`), plus their summed `total` (the
+   * same sum `getStats().cep.keyErrors` reports). A
+   * throw is error-isolated — the pattern skips the
+   * message wholesale and its partials do not advance
+   * — so a payload-shape change that breaks the
+   * extractor silently shrinks sequence matching, or
+   * ends it, while the health report stayed healthy;
+   * before EB-732 the throw was not counted anywhere.
+   * Distinct from `stream-join-key-errors` (EB-727),
+   * which grades a dual-stream join's `on` key
+   * function: here a sequence pattern never even gets
+   * a correlation key for the message. Cumulative
+   * while the pattern lives — the count does not fall
+   * back when payloads heal, a paused pattern is not
+   * observed so it does not grow, and only
+   * `clearSequence` removing the pattern clears it.
+   * `total > 0` warns, never fails; empty/all-zero
+   * passes; absent means only an old snapshot.
+   * Carries pattern id and count per row — never
+   * keys, topics or payloads.
+   */
+  cepKeyErrors?: {
+    total: number;
+    rows: Array<{
+      patternId: string;
+      keyErrors: number;
+    }>;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -5601,6 +5633,68 @@ function checkStreamJoinKeyErrors(input: DoctorInput): HealthCheck {
   };
 }
 
+
+function checkCepKeyErrors(input: DoctorInput): HealthCheck {
+  // EB-732: a CEP sequence pattern's `keyOf` throwing
+  // is error-isolated — the pattern skips the message
+  // wholesale and its partials do not advance — and
+  // is now counted per pattern (CepStats.keyErrors
+  // total, per-pattern rows via the engine's row
+  // view), but the doctor never graded it and
+  // assemble never wired it, so a payload-shape change
+  // breaking the extractor silently shrinks sequence
+  // matching, or ends it, while exportBusHealth()
+  // reports healthy, with no callback to hang.
+  // Distinct from stream-join-key-errors (EB-727),
+  // which grades a dual-stream join's `on` key
+  // function skipping one arrival: here the whole
+  // pattern skips the message and no partial advances
+  // toward a match. Cumulative while the pattern
+  // lives: any total above zero warns, never fails,
+  // and does not fall back when payloads heal — a
+  // paused pattern is not observed so its count does
+  // not grow, and only clearSequence removing the
+  // pattern clears it. Empty/all-zero passes; absent
+  // passes (old snapshot). Detail lists at most five
+  // rows plus an overflow count. Read-only: CEP
+  // observe, error-isolation and partial-advance
+  // semantics are unchanged, and partialMatches /
+  // pausedPatterns / absenceMatches are not graded.
+  const summary = input.cepKeyErrors;
+  if (summary === undefined) {
+    return {
+      name: 'cep-key-errors',
+      status: 'pass',
+      detail:
+        'no CEP key errors: no cep-key-errors summary in this snapshot (the snapshot predates EB-732)',
+      suggestion: 'none',
+    };
+  }
+  const errored = summary.rows.filter((r) => r.keyErrors > 0);
+  if (summary.total === 0 || errored.length === 0) {
+    return {
+      name: 'cep-key-errors',
+      status: 'pass',
+      detail:
+        'no CEP key errors: 0 message(s) skipped because a sequence pattern keyOf threw across the live pattern(s) in this snapshot',
+      suggestion: 'none',
+    };
+  }
+  const listed = errored
+    .slice(0, 5)
+    .map((r) => `${r.patternId}: ${r.keyErrors} key error(s)`)
+    .join('; ');
+  const overflow =
+    errored.length > 5 ? `; and ${errored.length - 5} more pattern(s) with key errors` : '';
+  return {
+    name: 'cep-key-errors',
+    status: 'warn',
+    detail: `${summary.total} CEP key error(s) across ${errored.length} pattern(s): ${listed}${overflow}; each throw error-isolates and the pattern skips that message wholesale — its partials do not advance — so sequence matches are silently fewer, or never complete, than the input topics imply — distinct from stream-join-key-errors, which grades a dual-stream join on key function skipping one arrival; the count accumulates while the pattern lives and does not fall back when payloads heal, a paused pattern is not observed so it does not grow, and it clears only when clearSequence removes the pattern`,
+    suggestion:
+      "check the pattern's keyOf against the current payload shape (a renamed or newly-optional field it dereferences is the usual cause) and make it total over the shapes producers actually send; confirm via getStats().cep.keyErrors that the count stops growing — the existing count stays until the pattern is removed with clearSequence",
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -5692,6 +5786,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkBlockedSubscribers(input),
     checkRateLimitedWaiting(input),
     checkStreamJoinKeyErrors(input),
+    checkCepKeyErrors(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'
