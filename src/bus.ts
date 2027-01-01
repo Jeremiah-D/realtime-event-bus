@@ -88344,6 +88344,7 @@ export class EventBus {
       this.keyDelayedCapacities,
       this.topicDurableLogMaxEntriesPerTopic,
       this.topicDurableLogPublishDedupMaxEntries,
+      this.topicDurableLogKeyCompactions,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -88539,6 +88540,18 @@ export class EventBus {
       if (topicDurableLogPublishDedupMaxEntries !== undefined) {
         rule.topicDurableLogPublishDedupMaxEntries =
           topicDurableLogPublishDedupMaxEntries;
+      }
+      // Direct map read: the snapshot carries the key-compaction
+      // switch override as registered for this concrete topic,
+      // pinned against the bus-global switch (which is not
+      // snapshotted), and a registered `false` (full history
+      // even while the global switch is on) must be written out
+      // distinct from absence. Compacted records and the key
+      // index are log state and never exported.
+      const topicDurableLogKeyCompaction =
+        this.topicDurableLogKeyCompactions.get(pattern);
+      if (topicDurableLogKeyCompaction !== undefined) {
+        rule.topicDurableLogKeyCompaction = topicDurableLogKeyCompaction;
       }
       topicRules[pattern] = rule;
     }
@@ -89044,6 +89057,20 @@ export class EventBus {
         this.setTopicDurableLogPublishDedupMaxEntries(
           pattern,
           after as number | undefined,
+          'config-apply',
+        );
+        return;
+      case 'topicDurableLogKeyCompaction':
+        // One setter for install and clear (`undefined` unpins the
+        // topic back onto the live global switch; `false` is a
+        // real pin, not a removal). It throws without a durable
+        // log, so restoring onto a bus that cannot honour the pin
+        // fails the apply and rolls back — never a silent skip.
+        // Flipping the switch does not re-seal segments (setter
+        // semantics, EB-616).
+        this.setTopicDurableLogKeyCompaction(
+          pattern,
+          after as boolean | undefined,
           'config-apply',
         );
         return;

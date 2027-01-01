@@ -7111,6 +7111,17 @@ claims; applying it to a bus without a durable log fails closed
 and rolls back rather than silently dropping the pin, tightening
 does not force an immediate journal rewrite, and the bus-wide
 journal bound itself is not snapshotted — and the per-topic
+durable-log key-compaction switch override
+`topicDurableLogKeyCompaction` — the
+`setTopicDurableLogKeyCompaction` switch pinning one concrete
+topic against later moves of the bus-global switch
+(`setDurableLogKeyCompaction`), EB-736, a boolean where `false`
+round-trips as a real full-history pin distinct from absence
+(following the global switch); the compacted records and key
+index never travel, applying it to a bus without a durable log
+fails closed and rolls back rather than silently dropping the
+pin, flipping it does not re-seal segments, and the bus-wide
+switch itself is not snapshotted — and the per-topic
 publish circuit breaker rule
 `publishCircuitBreaker` — the `setPublishCircuitBreaker`
 `{ consecutiveShedPublishes, halfOpenProbeIntervalMs }` thresholds with

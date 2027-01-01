@@ -36,7 +36,9 @@
  *   (`topicDelayedCapacity`, EB-728), per-topic durable-log
    retained-entry override (`topicDurableLogMaxEntries`, EB-731),
  *   per-topic durable-log publish-dedup journal override
- *   (`topicDurableLogPublishDedupMaxEntries`, EB-734).
+ *   (`topicDurableLogPublishDedupMaxEntries`, EB-734), per-topic
+ *   durable-log key-compaction switch override
+ *   (`topicDurableLogKeyCompaction`, EB-736).
  *   The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
@@ -296,9 +298,11 @@ export interface TopicRuleConfig {
    * target bus to have a durable log — without one the setter
    * throws and the apply rolls back (fail-closed) rather than
    * silently dropping the pin. The retained-entry dimension
-   * travels as `topicDurableLogMaxEntries` below (EB-731) and
-   * the publish-dedup journal dimension as
-   * `topicDurableLogPublishDedupMaxEntries` (EB-734); the other
+   * travels as `topicDurableLogMaxEntries` below (EB-731), the
+   * publish-dedup journal dimension as
+   * `topicDurableLogPublishDedupMaxEntries` (EB-734), and the
+   * key-compaction switch dimension as
+   * `topicDurableLogKeyCompaction` (EB-736); the other
    * per-topic durable-log dimensions (byte bound, rotation,
    * readback, retained segments) are separate rule tables and
    * are not snapshotted here.
@@ -376,7 +380,9 @@ export interface TopicRuleConfig {
    * a separate layer (restorable from its construction option)
    * and is not snapshotted here; the publish-dedup journal
    * dimension travels as `topicDurableLogPublishDedupMaxEntries` below
-   * (EB-734), and the other per-topic durable-log dimensions
+   * (EB-734) and the key-compaction switch dimension as
+   * `topicDurableLogKeyCompaction` (EB-736), and the other
+   * per-topic durable-log dimensions
    * (byte bound, rotation, readback, retained segments) are
    * separate rule tables and are not snapshotted here either.
    */
@@ -399,12 +405,39 @@ export interface TopicRuleConfig {
    * the setter throws and the apply rolls back (fail-closed)
    * rather than silently dropping the pin. The bus-wide journal
    * bound itself is a separate layer (restorable from its
-   * construction option) and is not snapshotted here; the other
+   * construction option) and is not snapshotted here; the
+   * key-compaction switch dimension travels as
+   * `topicDurableLogKeyCompaction` below (EB-736), and the other
    * per-topic durable-log dimensions (byte bound, rotation,
    * readback, retained segments) are separate rule tables and
    * are not snapshotted here either.
    */
   topicDurableLogPublishDedupMaxEntries?: number;
+  /**
+   * Per-topic durable-log key-compaction switch override
+   * (EB-736), as stored by `setTopicDurableLogKeyCompaction`:
+   * this concrete topic's own keyed-compaction switch, pinned so
+   * later moves of the bus-global switch
+   * (`setDurableLogKeyCompaction`, EB-364) do not move it. Pure
+   * data (a boolean), so it round-trips exactly; the compacted
+   * records and key index are log state, not configuration, and
+   * never travel, and applying a switch does not re-seal
+   * segments (the read view flips at once — setter semantics).
+   * Absent means no override — the topic follows the live
+   * global switch; a registered `false` is a real pin (full
+   * history even while the global switch is on) and must
+   * round-trip distinct from absence, hence the
+   * `!== undefined` tests in export/apply. Applying an override
+   * (or clearing one) requires the target bus to have a durable
+   * log — without one the setter throws and the apply rolls
+   * back (fail-closed) rather than silently dropping the pin.
+   * The bus-wide switch itself is a separate layer (restorable
+   * from its construction option) and is not snapshotted here;
+   * the other per-topic durable-log dimensions (byte bound,
+   * rotation, readback, retained segments) are separate rule
+   * tables and are not snapshotted here either.
+   */
+  topicDurableLogKeyCompaction?: boolean;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -1050,6 +1083,17 @@ function assertTopicRule(rule: unknown, where: string): void {
       );
     }
   }
+  if (r.topicDurableLogKeyCompaction !== undefined) {
+    // Mirrors `setTopicDurableLogKeyCompaction`: a boolean
+    // (`false` is a real pin, distinct from absence). The
+    // durable-log precondition is the setter's, enforced at
+    // apply time (fail-closed rollback).
+    if (typeof r.topicDurableLogKeyCompaction !== 'boolean') {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.topicDurableLogKeyCompaction must be a boolean`,
+      );
+    }
+  }
   if (r.retainedTtlMs !== undefined) {
     assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
     if ((r.retainedTtlMs as number) < 0) {
@@ -1139,6 +1183,7 @@ export function diffConfigSnapshots(
     'keyDelayedCapacity',
     'topicDurableLogMaxEntries',
     'topicDurableLogPublishDedupMaxEntries',
+    'topicDurableLogKeyCompaction',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;
