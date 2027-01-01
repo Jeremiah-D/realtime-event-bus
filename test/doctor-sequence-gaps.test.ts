@@ -140,7 +140,7 @@ test('a single gap already warns (no threshold, never fail)', () => {
 test('the check sits after lineage-cycle-rejections in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 80);
+  assert.equal(names.length, 81);
   assert.equal(
     names.indexOf('sequence-gaps'),
     names.indexOf('lineage-cycle-rejections') + 1,

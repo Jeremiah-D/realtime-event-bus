@@ -83275,6 +83275,17 @@ export class EventBus {
         const rows = (this.cep?.keyErrorRows() ?? []).filter((r) => r.keyErrors > 0);
         return { total: rows.reduce((sum, r) => sum + r.keyErrors, 0), rows };
       })(),
+      // EB-733: CEP sequence-pattern emitMatch throws,
+      // filtered from the engine's per-pattern rows —
+      // pattern id/count only, never keys, topics or
+      // payloads; zero passes and the warning is
+      // cumulative while the pattern lives
+      // (clearSequence removes the row). No CEP engine
+      // means no patterns, hence empty rows.
+      cepEmitErrors: (() => {
+        const rows = (this.cep?.emitErrorRows() ?? []).filter((r) => r.emitErrors > 0);
+        return { total: rows.reduce((sum, r) => sum + r.emitErrors, 0), rows };
+      })(),
       otlpExport: {
         spans:
           stats.otlp === undefined

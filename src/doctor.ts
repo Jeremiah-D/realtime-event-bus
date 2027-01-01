@@ -1493,6 +1493,36 @@ export interface DoctorInput {
       keyErrors: number;
     }>;
   };
+  /**
+   * CEP sequence-pattern `emitMatch` throws (EB-733),
+   * assembled from the CEP engine's per-pattern rows:
+   * one row per live pattern whose match emission has
+   * thrown (`emitErrors > 0`), plus their summed
+   * `total` (the same sum `getStats().cep.emitErrors`
+   * reports). Emission is the bus publish pipeline for
+   * the derived `cep.<patternId>` message, and the
+   * match is counted before it runs — so a throw means
+   * the pattern fully matched and `matches` includes
+   * it, yet the derived message never landed on the
+   * bus and downstream subscribers silently miss it.
+   * Distinct from `cep-key-errors` (EB-732), where a
+   * `keyOf` throw keeps the message out of the pattern
+   * and partials do not advance: here the pattern
+   * completed. Cumulative while the pattern lives —
+   * the count does not fall back when publishing heals,
+   * and only `clearSequence` removing the pattern
+   * clears it. `total > 0` warns, never fails;
+   * empty/all-zero passes; absent means only an old
+   * snapshot. Carries pattern id and count per row —
+   * never keys, topics or payloads.
+   */
+  cepEmitErrors?: {
+    total: number;
+    rows: Array<{
+      patternId: string;
+      emitErrors: number;
+    }>;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -5695,6 +5725,70 @@ function checkCepKeyErrors(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkCepEmitErrors(input: DoctorInput): HealthCheck {
+  // EB-733: a CEP match's emission throwing is
+  // error-isolated — complete() counts the match
+  // first, then emits through the bus publish
+  // pipeline — and is now counted per pattern
+  // (CepStats.emitErrors total, per-pattern rows via
+  // the engine's row view), but the doctor never
+  // graded it and assemble never wired it, so a
+  // publish-side rejection of the derived
+  // cep.<patternId> message (admission, quota or
+  // payload surface) silently drops a completed
+  // match while getStats().cep.matches already
+  // includes it and exportBusHealth() reports
+  // healthy. Distinct from cep-key-errors (EB-732):
+  // a keyOf throw keeps the message out of the
+  // pattern and partials do not advance, whereas an
+  // emit throw means the pattern fully matched and
+  // matches was already counted, but the derived
+  // message never landed on the bus. Cumulative
+  // while the pattern lives: any total above zero
+  // warns, never fails, and does not fall back when
+  // publishing heals — only clearSequence removing
+  // the pattern clears it. Empty/all-zero passes;
+  // absent passes (old snapshot). Detail lists at
+  // most five rows plus an overflow count.
+  // Read-only: matches-first counting and
+  // error-isolation are unchanged (no retry, no
+  // partial rollback), and partialMatches /
+  // pausedPatterns / absenceMatches are not graded.
+  const summary = input.cepEmitErrors;
+  if (summary === undefined) {
+    return {
+      name: 'cep-emit-errors',
+      status: 'pass',
+      detail:
+        'no CEP emit errors: no cep-emit-errors summary in this snapshot (the snapshot predates EB-733)',
+      suggestion: 'none',
+    };
+  }
+  const errored = summary.rows.filter((r) => r.emitErrors > 0);
+  if (summary.total === 0 || errored.length === 0) {
+    return {
+      name: 'cep-emit-errors',
+      status: 'pass',
+      detail:
+        'no CEP emit errors: 0 completed match(es) whose derived cep.<patternId> publish threw across the live pattern(s) in this snapshot',
+      suggestion: 'none',
+    };
+  }
+  const listed = errored
+    .slice(0, 5)
+    .map((r) => `${r.patternId}: ${r.emitErrors} emit error(s)`)
+    .join('; ');
+  const overflow =
+    errored.length > 5 ? `; and ${errored.length - 5} more pattern(s) with emit errors` : '';
+  return {
+    name: 'cep-emit-errors',
+    status: 'warn',
+    detail: `${summary.total} CEP emit error(s) across ${errored.length} pattern(s): ${listed}${overflow}; each throw error-isolates after the pattern fully matched and matches was already counted, so the derived cep.<patternId> message never landed on the bus and downstream subscribers silently miss matches that getStats().cep.matches claims — distinct from cep-key-errors, where a keyOf throw keeps the message out of the pattern and partials do not advance; the count accumulates while the pattern lives and does not fall back when publishing heals, and it clears only when clearSequence removes the pattern`,
+    suggestion:
+      'check why publishing the derived cep.<patternId> message is being rejected (admission, quota or payload surface) and fix that rejection; confirm via getStats().cep.emitErrors that the count stops growing — the existing count stays until the pattern is removed with clearSequence',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -5787,6 +5881,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkRateLimitedWaiting(input),
     checkStreamJoinKeyErrors(input),
     checkCepKeyErrors(input),
+    checkCepEmitErrors(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

@@ -9248,6 +9248,32 @@ Checks, in order:
   checking `keyOf` against the current payload
   shape, confirming via `getStats().cep.keyErrors`
   that the count stops growing.
+- `cep-emit-errors` — CEP sequence-pattern matches
+  whose emission threw warn while any live pattern
+  carries `emitErrors > 0` (assembled from the CEP
+  engine's per-pattern rows; the summed total is
+  `getStats().cep.emitErrors`): the match is counted
+  first, then emitted through the bus publish
+  pipeline, so a throw — the derived
+  `cep.<patternId>` publish rejected on the
+  admission, quota or payload surface — means the
+  pattern fully matched and `getStats().cep.matches`
+  already includes it, yet the derived message never
+  landed on the bus and downstream subscribers
+  silently miss it. Distinct from `cep-key-errors`,
+  where a `keyOf` throw keeps the message out of the
+  pattern and its partials do not advance. The count
+  accumulates while the pattern lives and does not
+  fall back when publishing heals, clearing only
+  when `clearSequence` removes the pattern; never a
+  failure, and empty/all-zero rows pass while an
+  absent field (old snapshot) passes. The detail
+  lists at most five patterns (pattern id and count
+  only — never keys, topics or payloads) plus an
+  overflow count, and the suggestion points at
+  checking why the derived publish is rejected,
+  confirming via `getStats().cep.emitErrors` that
+  the count stops growing.
 
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is

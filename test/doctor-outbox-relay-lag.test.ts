@@ -137,7 +137,7 @@ test('a custom outboxLagWarnMs moves the threshold both ways', () => {
 test('the check sits after barrier-overflowed in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 80);
+  assert.equal(names.length, 81);
   assert.equal(
     names.indexOf('dlq-expired'),
     names.indexOf('auto-replay-exhausted') + 1,

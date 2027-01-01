@@ -263,6 +263,7 @@ test('CEP absence: validation fails fast', () => {
     absenceMatches: 0,
     pausedPatterns: 0,
     keyErrors: 0,
+    emitErrors: 0,
   });
 });
 

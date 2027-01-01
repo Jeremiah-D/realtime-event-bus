@@ -230,11 +230,11 @@ test('multiple simultaneously backlogged subscribers still only warn, never fail
 test('the check sits after blocked-subscribers, before stream-join-key-errors, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 80);
+  assert.equal(names.length, 81);
   assert.equal(
     names.indexOf('rate-limited-waiting'),
     names.indexOf('blocked-subscribers') + 1,
   );
   assert.equal(names.indexOf('rate-limited-waiting'), names.indexOf('stream-join-key-errors') - 1);
-  assert.equal(names[names.length - 1], 'cep-key-errors');
+  assert.equal(names[names.length - 1], 'cep-emit-errors');
 });

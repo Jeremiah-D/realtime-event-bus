@@ -209,6 +209,16 @@ export interface CepStats {
    * removing the pattern removes its share.
    */
   keyErrors: number;
+  /**
+   * Matches whose emission threw (EB-733), summed over live
+   * patterns: `complete` counts the match first, then emits via
+   * the bus publish pipeline; a throw there is error-isolated,
+   * so the derived `cep.<patternId>` message never lands on the
+   * bus while `matches` already includes it. Cumulative while
+   * the pattern lives; `clearSequence` removing the pattern
+   * removes its share.
+   */
+  emitErrors: number;
 }
 
 const PATTERN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -275,6 +285,12 @@ interface CompiledPattern {
    * observed, so it does not grow while paused.
    */
   keyErrors: number;
+  /**
+   * Matches this pattern completed whose `emitMatch` threw
+   * (EB-733). Starts at 0, increments in the `complete` catch,
+   * and disappears with the pattern on `clearSequence`.
+   */
+  emitErrors: number;
 }
 
 export interface CepEngineDeps {
@@ -404,6 +420,7 @@ export class CepEngine {
       partialCount: 0,
       paused: false,
       keyErrors: 0,
+      emitErrors: 0,
     });
     return id;
   }
@@ -792,11 +809,13 @@ export class CepEngine {
     let absencePatterns = 0;
     let pausedPatterns = 0;
     let keyErrors = 0;
+    let emitErrors = 0;
     for (const pattern of this.patterns.values()) {
       partialMatches += pattern.partialCount;
       if (pattern.steps.some((s) => s.absence)) absencePatterns += 1;
       if (pattern.paused) pausedPatterns += 1;
       keyErrors += pattern.keyErrors;
+      emitErrors += pattern.emitErrors;
     }
     return {
       activePatterns: this.patterns.size,
@@ -806,6 +825,7 @@ export class CepEngine {
       absenceMatches: this.totalAbsenceMatches,
       pausedPatterns,
       keyErrors,
+      emitErrors,
     };
   }
 
@@ -819,6 +839,19 @@ export class CepEngine {
     return [...this.patterns.values()].map((pattern) => ({
       patternId: pattern.id,
       keyErrors: pattern.keyErrors,
+    }));
+  }
+
+  /**
+   * Read-only per-pattern `emitMatch`-throw rows (EB-733) for
+   * the doctor's `cep-emit-errors` assembly: pattern id and
+   * count only — never keys, topics or payloads. Includes
+   * zero-count patterns; the caller filters.
+   */
+  emitErrorRows(): Array<{ patternId: string; emitErrors: number }> {
+    return [...this.patterns.values()].map((pattern) => ({
+      patternId: pattern.id,
+      emitErrors: pattern.emitErrors,
     }));
   }
 
@@ -1078,8 +1111,11 @@ export class CepEngine {
       this.deps.emitMatch(pattern.id, match);
     } catch {
       // The match itself is counted even when emission fails — the
-      // pattern fired; the failure is the bus's to report (the emit path
-      // is the bus's own publish pipeline).
+      // pattern fired; the derived message never lands on the bus.
+      // Counted per pattern (EB-733) so the doctor's
+      // cep-emit-errors check can grade it; error-isolation is
+      // unchanged (no retry, no partial rollback).
+      pattern.emitErrors += 1;
     }
   }
 }

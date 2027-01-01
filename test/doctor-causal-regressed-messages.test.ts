@@ -131,7 +131,7 @@ test('coexists with causal-buffer-dropped without interference', () => {
 test('the check sits after ttl-expired-messages in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 80);
+  assert.equal(names.length, 81);
   assert.equal(
     names.indexOf('causal-regressed-messages'),
     names.indexOf('ttl-expired-messages') + 1,

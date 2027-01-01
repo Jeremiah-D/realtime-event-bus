@@ -116,7 +116,7 @@ test('coexists with dead-letter-backlog without interference', () => {
 test('the check sits after deprecated-schema-publishes in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 80);
+  assert.equal(names.length, 81);
   assert.equal(
     names.indexOf('dead-lettered-messages'),
     names.indexOf('deprecated-schema-publishes') + 1,

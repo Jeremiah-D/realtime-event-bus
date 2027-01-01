@@ -286,10 +286,10 @@ test('the warning is cumulative while the pattern lives and clears only on clear
   assert.equal(result.detail, PASS_DETAIL);
 });
 
-test('the check sits last, after stream-join-key-errors, in the fixed order', () => {
+test('the check sits after stream-join-key-errors, before cep-emit-errors, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 80);
+  assert.equal(names.length, 81);
   assert.equal(names.indexOf('cep-key-errors'), names.indexOf('stream-join-key-errors') + 1);
-  assert.equal(names[names.length - 1], 'cep-key-errors');
+  assert.equal(names[names.length - 1], 'cep-emit-errors');
 });

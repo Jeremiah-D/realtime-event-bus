@@ -225,7 +225,7 @@ test('more than five saturated rules list five and count the rest; still only wa
 test('the check sits after inflight-saturation, before ack-latency-slo (EB-717), in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 80);
+  assert.equal(names.length, 81);
   assert.equal(
     names.indexOf('topic-subscriber-limit-saturation'),
     names.indexOf('inflight-saturation') + 1,
