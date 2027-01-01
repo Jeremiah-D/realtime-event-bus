@@ -274,10 +274,10 @@ test('the warning is cumulative while the join lives and clears only on leaveJoi
 test('the check sits last, after rate-limited-waiting, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 81);
+  assert.equal(names.length, 82);
   assert.equal(
     names.indexOf('stream-join-key-errors'),
     names.indexOf('rate-limited-waiting') + 1,
   );
-  assert.equal(names[names.length - 1], 'cep-emit-errors');
+  assert.equal(names[names.length - 1], 'stream-join-emit-errors');
 });

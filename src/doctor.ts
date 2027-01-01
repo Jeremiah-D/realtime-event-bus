@@ -1523,6 +1523,36 @@ export interface DoctorInput {
       emitErrors: number;
     }>;
   };
+  /**
+   * Dual-stream join derived-message emission throws
+   * (EB-735), assembled from `getStats().joins`: one
+   * row per live join whose emission has thrown
+   * (`emitErrors > 0`), plus their summed `total`.
+   * Emission is the bus publish pipeline for the
+   * derived `outputTopic` message, and the pair is
+   * counted (`joined`) before it runs — so a throw
+   * means the two sides matched and `joined` includes
+   * it, yet the combined message never landed on the
+   * bus and downstream subscribers silently miss it;
+   * before EB-735 the throw was swallowed uncounted.
+   * Distinct from `stream-join-key-errors` (EB-727),
+   * where a key-function throw skips the arrival
+   * before it enters the join and `joined` is not
+   * counted: here the pair completed. Cumulative
+   * while the join lives — the count does not fall
+   * back when publishing heals, and only `leaveJoin`
+   * removing the join clears it. `total > 0` warns,
+   * never fails; empty/all-zero passes; absent means
+   * only an old snapshot. Carries join id and count
+   * per row — never keys, topics or payloads.
+   */
+  streamJoinEmitErrors?: {
+    total: number;
+    rows: Array<{
+      joinId: string;
+      emitErrors: number;
+    }>;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -5789,6 +5819,68 @@ function checkCepEmitErrors(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkStreamJoinEmitErrors(input: DoctorInput): HealthCheck {
+  // EB-735: a dual-stream join's derived-message
+  // emission throwing is error-isolated — emitJoined
+  // counts joined first, then emits through the bus
+  // publish pipeline — and is now counted per join
+  // (StreamJoinStats.emitErrors via getStats().joins),
+  // but the doctor never graded it and assemble never
+  // wired it, so a publish-side rejection of the
+  // derived outputTopic message (admission, quota or
+  // payload surface) silently drops a paired combined
+  // message while joined already includes it and
+  // exportBusHealth() reports healthy. Distinct from
+  // stream-join-key-errors (EB-727): a key-function
+  // throw skips the arrival before it enters the join
+  // and joined is not counted, whereas an emit throw
+  // means the pair matched and joined was already
+  // counted, but the derived message never landed on
+  // the bus. Cumulative while the join lives: any
+  // total above zero warns, never fails, and does not
+  // fall back when publishing heals — only leaveJoin
+  // removing the join row clears it. Empty/all-zero
+  // passes; absent passes (old snapshot). Detail
+  // lists at most five rows plus an overflow count.
+  // Read-only: joined-first counting and
+  // error-isolation are unchanged (no retry, no
+  // buffer rollback), and joined / bufferedLeft /
+  // bufferedRight are not graded.
+  const summary = input.streamJoinEmitErrors;
+  if (summary === undefined) {
+    return {
+      name: 'stream-join-emit-errors',
+      status: 'pass',
+      detail:
+        'no stream-join emit errors: no stream-join-emit-errors summary in this snapshot (the snapshot predates EB-735)',
+      suggestion: 'none',
+    };
+  }
+  const errored = summary.rows.filter((r) => r.emitErrors > 0);
+  if (summary.total === 0 || errored.length === 0) {
+    return {
+      name: 'stream-join-emit-errors',
+      status: 'pass',
+      detail:
+        'no stream-join emit errors: 0 paired join(s) whose derived outputTopic publish threw across the live join(s) in this snapshot',
+      suggestion: 'none',
+    };
+  }
+  const listed = errored
+    .slice(0, 5)
+    .map((r) => `${r.joinId}: ${r.emitErrors} emit error(s)`)
+    .join('; ');
+  const overflow =
+    errored.length > 5 ? `; and ${errored.length - 5} more join(s) with emit errors` : '';
+  return {
+    name: 'stream-join-emit-errors',
+    status: 'warn',
+    detail: `${summary.total} stream-join emit error(s) across ${errored.length} join(s): ${listed}${overflow}; each throw error-isolates after the pair already matched and joined was already counted, so the derived message never landed on the bus and downstream subscribers silently miss combined messages that getStats().joins joined counts claim — distinct from stream-join-key-errors, where a key function throw skips the arrival before it enters the join and joined is not counted; the count accumulates while the join lives and does not fall back when publishing heals, and it clears only when leaveJoin removes the join row`,
+    suggestion:
+      'check why publishing the derived message to the join outputTopic is being rejected (admission, quota or payload surface) and fix that rejection; confirm via getStats().joins that emitErrors stops growing — the existing count stays until the join is removed with leaveJoin',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -5882,6 +5974,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkStreamJoinKeyErrors(input),
     checkCepKeyErrors(input),
     checkCepEmitErrors(input),
+    checkStreamJoinEmitErrors(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

@@ -262,7 +262,7 @@ test('more than five slow topics list five and count the rest; still only warn',
 test('the check sits after ack-timeouts, before delayed-schedule-skew, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 81);
+  assert.equal(names.length, 82);
   assert.equal(names.indexOf('slow-admission'), names.indexOf('ack-timeouts') + 1);
   assert.equal(names.indexOf('delayed-schedule-skew'), names.indexOf('slow-admission') + 1);
 });

@@ -166,6 +166,12 @@ export interface StreamJoinStats {
   joinEvicted: number;
   /** Arrivals skipped because the key function threw. */
   keyErrors: number;
+  /**
+   * Paired joins whose derived-message emission threw
+   * (EB-735): `joined` was already counted, but the
+   * combined message never landed on the bus.
+   */
+  emitErrors: number;
   /** Entries currently buffered per side. */
   bufferedLeft: number;
   bufferedRight: number;
@@ -263,6 +269,7 @@ interface CompiledJoin {
   late: number;
   evicted: number;
   keyErrors: number;
+  emitErrors: number;
   sweepTimer: unknown;
 }
 
@@ -312,6 +319,7 @@ export class StreamJoinEngine {
       late: 0,
       evicted: 0,
       keyErrors: 0,
+      emitErrors: 0,
       sweepTimer: undefined,
     };
     this.joins.set(id, join);
@@ -574,6 +582,10 @@ export class StreamJoinEngine {
     } catch {
       // The bus's publish never throws into observers — but a custom
       // emitJoin might; a broken emitter must not disturb observation.
+      // EB-735: count it — joined was already counted above, so
+      // without this the paired-but-never-delivered combined
+      // message is invisible. No retry, no buffer rollback.
+      join.emitErrors += 1;
     }
   }
 
@@ -618,6 +630,7 @@ export class StreamJoinEngine {
       joinLate: join.late,
       joinEvicted: join.evicted,
       keyErrors: join.keyErrors,
+      emitErrors: join.emitErrors,
       bufferedLeft: join.leftBuffered,
       bufferedRight: join.rightBuffered,
     }));

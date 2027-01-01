@@ -83286,6 +83286,19 @@ export class EventBus {
         const rows = (this.cep?.emitErrorRows() ?? []).filter((r) => r.emitErrors > 0);
         return { total: rows.reduce((sum, r) => sum + r.emitErrors, 0), rows };
       })(),
+      // EB-735: dual-stream join derived-message
+      // emission throws, filtered from the per-join
+      // stats rows — join id/count only, never keys,
+      // topics or payloads; zero passes and the
+      // warning is cumulative while the join lives
+      // (leaveJoin removes the row). No join engine
+      // means no joins, hence empty rows.
+      streamJoinEmitErrors: (() => {
+        const rows = (stats.joins ?? [])
+          .filter((j) => j.emitErrors > 0)
+          .map((j) => ({ joinId: j.joinId, emitErrors: j.emitErrors }));
+        return { total: rows.reduce((sum, r) => sum + r.emitErrors, 0), rows };
+      })(),
       otlpExport: {
         spans:
           stats.otlp === undefined

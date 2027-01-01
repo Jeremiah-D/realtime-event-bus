@@ -303,10 +303,10 @@ test('a real bus match emits cleanly: emitErrors stays zero and health is not de
   assert.equal(result.detail, PASS_DETAIL);
 });
 
-test('the check sits last, after cep-key-errors, in the fixed order', () => {
+test('the check sits after cep-key-errors, before stream-join-emit-errors, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 81);
+  assert.equal(names.length, 82);
   assert.equal(names.indexOf('cep-emit-errors'), names.indexOf('cep-key-errors') + 1);
-  assert.equal(names[names.length - 1], 'cep-emit-errors');
+  assert.equal(names[names.length - 1], 'stream-join-emit-errors');
 });

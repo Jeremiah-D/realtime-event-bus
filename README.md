@@ -9284,6 +9284,32 @@ Checks, in order:
   checking why the derived publish is rejected,
   confirming via `getStats().cep.emitErrors` that
   the count stops growing.
+- `stream-join-emit-errors` — dual-stream joins
+  whose derived-message emission threw warn while
+  any live join carries `emitErrors > 0` (assembled
+  from the per-join `getStats().joins` rows): the
+  pair is counted (`joined`) first, then emitted
+  through the bus publish pipeline onto the join's
+  `outputTopic`, so a throw — the derived publish
+  rejected on the admission, quota or payload
+  surface — means the two sides matched and
+  `joined` already includes it, yet the combined
+  message never landed on the bus and downstream
+  subscribers silently miss it. Distinct from
+  `stream-join-key-errors`, where a key-function
+  throw skips the arrival before it enters the join
+  and `joined` is not counted. The count accumulates
+  while the join lives and does not fall back when
+  publishing heals, clearing only when `leaveJoin`
+  removes the join; never a failure, and
+  empty/all-zero rows pass while an absent field
+  (old snapshot) passes. The detail lists at most
+  five joins (join id and count only — never keys,
+  topics or payloads) plus an overflow count, and
+  the suggestion points at checking why publishing
+  the derived message to `outputTopic` is being
+  rejected, confirming via `getStats().joins` that
+  `emitErrors` stops growing.
 
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is
