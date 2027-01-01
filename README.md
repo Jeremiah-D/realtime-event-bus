@@ -7101,7 +7101,17 @@ the bound only, never the already-evicted history; applying it to
 a bus without a durable log fails closed and rolls back rather
 than silently dropping the pin, tightening does not force an
 immediate compact, and the bus-wide entry bound itself is not
-snapshotted — and the per-topic publish circuit breaker rule
+snapshotted — and the per-topic durable-log publish-dedup
+journal override `topicDurableLogPublishDedupMaxEntries` — the
+`setTopicDurableLogPublishDedupMaxEntries` retained-claim bound
+pinning one concrete topic against later moves of the bus-global
+journal bound (`setDurableLogPublishDedupMaxEntries`), EB-734, a
+positive integer, the bound only, never the already-trimmed
+claims; applying it to a bus without a durable log fails closed
+and rolls back rather than silently dropping the pin, tightening
+does not force an immediate journal rewrite, and the bus-wide
+journal bound itself is not snapshotted — and the per-topic
+publish circuit breaker rule
 `publishCircuitBreaker` — the `setPublishCircuitBreaker`
 `{ consecutiveShedPublishes, halfOpenProbeIntervalMs }` thresholds with
 the setter's defaults materialized, EB-725, thresholds only, never the

@@ -88330,6 +88330,7 @@ export class EventBus {
       this.topicDelayedCapacities,
       this.keyDelayedCapacities,
       this.topicDurableLogMaxEntriesPerTopic,
+      this.topicDurableLogPublishDedupMaxEntries,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -88514,6 +88515,17 @@ export class EventBus {
       const topicDurableLogMaxEntries = this.topicDurableLogMaxEntriesPerTopic.get(pattern);
       if (topicDurableLogMaxEntries !== undefined) {
         rule.topicDurableLogMaxEntries = topicDurableLogMaxEntries;
+      }
+      // Direct map read: the snapshot carries the publish-dedup
+      // journal override as registered for this concrete topic,
+      // pinned against the bus-global journal bound (which is not
+      // snapshotted). Already-trimmed claims are journal state
+      // and never exported.
+      const topicDurableLogPublishDedupMaxEntries =
+        this.topicDurableLogPublishDedupMaxEntries.get(pattern);
+      if (topicDurableLogPublishDedupMaxEntries !== undefined) {
+        rule.topicDurableLogPublishDedupMaxEntries =
+          topicDurableLogPublishDedupMaxEntries;
       }
       topicRules[pattern] = rule;
     }
@@ -89004,6 +89016,19 @@ export class EventBus {
         // never a silent skip. Tightening does not force an
         // immediate compact (setter semantics, EB-614).
         this.setTopicDurableLogMaxEntriesPerTopic(
+          pattern,
+          after as number | undefined,
+          'config-apply',
+        );
+        return;
+      case 'topicDurableLogPublishDedupMaxEntries':
+        // One setter for install and clear (`undefined` unpins the
+        // topic back onto the live global journal bound). It
+        // throws without a durable log, so restoring onto a bus
+        // that cannot honour the pin fails the apply and rolls
+        // back — never a silent skip. Tightening does not force
+        // an immediate journal rewrite (setter semantics, EB-612).
+        this.setTopicDurableLogPublishDedupMaxEntries(
           pattern,
           after as number | undefined,
           'config-apply',

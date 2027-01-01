@@ -34,7 +34,9 @@
  *   per-topic publish circuit breaker rule (`publishCircuitBreaker`,
  *   EB-725), per-topic delayed-delivery capacity budget
  *   (`topicDelayedCapacity`, EB-728), per-topic durable-log
-   retained-entry override (`topicDurableLogMaxEntries`, EB-731).
+   retained-entry override (`topicDurableLogMaxEntries`, EB-731),
+ *   per-topic durable-log publish-dedup journal override
+ *   (`topicDurableLogPublishDedupMaxEntries`, EB-734).
  *   The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
@@ -294,10 +296,12 @@ export interface TopicRuleConfig {
    * target bus to have a durable log — without one the setter
    * throws and the apply rolls back (fail-closed) rather than
    * silently dropping the pin. The retained-entry dimension
-   * travels as `topicDurableLogMaxEntries` below (EB-731); the
-   * other per-topic durable-log dimensions (byte bound, dedup,
-   * rotation, readback, retained segments) are separate rule
-   * tables and are not snapshotted here.
+   * travels as `topicDurableLogMaxEntries` below (EB-731) and
+   * the publish-dedup journal dimension as
+   * `topicDurableLogPublishDedupMaxEntries` (EB-734); the other
+   * per-topic durable-log dimensions (byte bound, rotation,
+   * readback, retained segments) are separate rule tables and
+   * are not snapshotted here.
    */
   topicDurableLogMaxAgeMs?: number;
   /**
@@ -370,12 +374,37 @@ export interface TopicRuleConfig {
    * throws and the apply rolls back (fail-closed) rather than
    * silently dropping the pin. The bus-wide entry bound itself is
    * a separate layer (restorable from its construction option)
-   * and is not snapshotted here; the other per-topic durable-log
-   * dimensions (byte bound, dedup, rotation, readback, retained
-   * segments) are separate rule tables and are not snapshotted
-   * here either.
+   * and is not snapshotted here; the publish-dedup journal
+   * dimension travels as `topicDurableLogPublishDedupMaxEntries` below
+   * (EB-734), and the other per-topic durable-log dimensions
+   * (byte bound, rotation, readback, retained segments) are
+   * separate rule tables and are not snapshotted here either.
    */
   topicDurableLogMaxEntries?: number;
+  /**
+   * Per-topic durable-log publish-dedup journal override
+   * (EB-734), as stored by
+   * `setTopicDurableLogPublishDedupMaxEntries`: this concrete
+   * topic's own retained-claim bound in the shared publish-dedup
+   * journal, pinned so later moves of the bus-global journal
+   * bound (`setDurableLogPublishDedupMaxEntries`, EB-328) do not
+   * move it. Pure data (a positive integer), so it round-trips
+   * exactly; the already-trimmed claims are journal state, not
+   * configuration, and never travel, and applying a tighter
+   * bound does not force an immediate journal rewrite (the next
+   * claim-triggered trim enforces it — setter semantics).
+   * Absent means no override — the topic follows the live
+   * global bound. Applying an override (or clearing one)
+   * requires the target bus to have a durable log — without one
+   * the setter throws and the apply rolls back (fail-closed)
+   * rather than silently dropping the pin. The bus-wide journal
+   * bound itself is a separate layer (restorable from its
+   * construction option) and is not snapshotted here; the other
+   * per-topic durable-log dimensions (byte bound, rotation,
+   * readback, retained segments) are separate rule tables and
+   * are not snapshotted here either.
+   */
+  topicDurableLogPublishDedupMaxEntries?: number;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -1008,6 +1037,19 @@ function assertTopicRule(rule: unknown, where: string): void {
       );
     }
   }
+  if (r.topicDurableLogPublishDedupMaxEntries !== undefined) {
+    // Mirrors `setTopicDurableLogPublishDedupMaxEntries`: a
+    // positive integer. The durable-log precondition is the
+    // setter's, enforced at apply time (fail-closed rollback).
+    if (
+      !Number.isInteger(r.topicDurableLogPublishDedupMaxEntries) ||
+      (r.topicDurableLogPublishDedupMaxEntries as number) < 1
+    ) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.topicDurableLogPublishDedupMaxEntries must be a positive integer`,
+      );
+    }
+  }
   if (r.retainedTtlMs !== undefined) {
     assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
     if ((r.retainedTtlMs as number) < 0) {
@@ -1096,6 +1138,7 @@ export function diffConfigSnapshots(
     'topicDelayedCapacity',
     'keyDelayedCapacity',
     'topicDurableLogMaxEntries',
+    'topicDurableLogPublishDedupMaxEntries',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;
