@@ -7122,6 +7122,20 @@ index never travel, applying it to a bus without a durable log
 fails closed and rolls back rather than silently dropping the
 pin, flipping it does not re-seal segments, and the bus-wide
 switch itself is not snapshotted — and the per-topic
+durable-log segment-rotation trigger override
+`topicDurableLogSegmentRotation` — the
+`setTopicDurableLogSegmentRotation` `{ maxEntriesPerSegment?,
+maxSegmentAgeMs? }` triggers (at least one present) sealing one
+concrete topic's live segment, EB-737, the triggers only, never
+the sealed-segment list or segment-chain state; a trigger absent
+from the override stays absent on apply rather than being
+inherited from the target bus's global triggers, applying it to a
+bus without a durable log fails closed and rolls back rather than
+silently dropping the pin, on a bus with no global rotation yet
+the install enables rotation with those triggers as the new
+global triggers, applying does not recount or immediately rotate
+the in-flight segment, and the bus-wide triggers themselves are
+not snapshotted — and the per-topic
 publish circuit breaker rule
 `publishCircuitBreaker` — the `setPublishCircuitBreaker`
 `{ consecutiveShedPublishes, halfOpenProbeIntervalMs }` thresholds with

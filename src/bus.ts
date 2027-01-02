@@ -221,6 +221,7 @@ import {
   type NamespaceQuotaConfig,
   type TopicAdmissionDlqConfig,
   type TopicCompressionConfig,
+  type TopicDurableLogSegmentRotationConfig,
   type TopicLookbackConfig,
   type TopicPayloadHistogramConfig,
   type TopicPublishCircuitBreakerConfig,
@@ -647,6 +648,7 @@ export type {
   TopicAdmissionDlqConfig,
   TopicAliasConfig,
   TopicCompressionConfig,
+  TopicDurableLogSegmentRotationConfig,
   TopicLookbackConfig,
   TopicPayloadHistogramConfig,
   TopicPublishCircuitBreakerConfig,
@@ -88345,6 +88347,7 @@ export class EventBus {
       this.topicDurableLogMaxEntriesPerTopic,
       this.topicDurableLogPublishDedupMaxEntries,
       this.topicDurableLogKeyCompactions,
+      this.topicDurableLogSegmentRotations,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -88552,6 +88555,22 @@ export class EventBus {
         this.topicDurableLogKeyCompactions.get(pattern);
       if (topicDurableLogKeyCompaction !== undefined) {
         rule.topicDurableLogKeyCompaction = topicDurableLogKeyCompaction;
+      }
+      // Direct map read: the snapshot carries the segment-rotation
+      // triggers as registered for this concrete topic, pinned
+      // against the bus-global triggers (which are not
+      // snapshotted), with only the triggers actually set — an
+      // absent trigger must stay absent, never backfilled from
+      // the global triggers. A copy, so mutating the exported
+      // triggers cannot rewrite the live override. The
+      // sealed-segment list and segment-chain state are log
+      // state and never exported.
+      const topicDurableLogSegmentRotation =
+        this.topicDurableLogSegmentRotations.get(pattern);
+      if (topicDurableLogSegmentRotation !== undefined) {
+        rule.topicDurableLogSegmentRotation = {
+          ...topicDurableLogSegmentRotation,
+        };
       }
       topicRules[pattern] = rule;
     }
@@ -89074,6 +89093,39 @@ export class EventBus {
           'config-apply',
         );
         return;
+      case 'topicDurableLogSegmentRotation': {
+        // The setter is patch-merge (an absent key keeps its live
+        // value), so installing the snapshot's triggers exactly
+        // takes two steps: clear any live override first, then
+        // install with both keys explicit — a trigger the
+        // snapshot does not carry is passed as explicit
+        // `undefined` so it is cleared rather than inherited from
+        // the target bus's global triggers. `undefined` after
+        // unpins the topic back onto the live global triggers.
+        // The setter throws without a durable log, so restoring
+        // onto a bus that cannot honour the pin fails the apply
+        // and rolls back — never a silent skip. On a bus with no
+        // global rotation yet, the install enables rotation with
+        // these triggers as the new global triggers (EB-566
+        // enable semantics). Applying does not recount or
+        // immediately rotate the in-flight segment (setter
+        // semantics, EB-615).
+        const a = after as TopicDurableLogSegmentRotationConfig | undefined;
+        if (a === undefined) {
+          this.setTopicDurableLogSegmentRotation(pattern, undefined, 'config-apply');
+          return;
+        }
+        this.setTopicDurableLogSegmentRotation(pattern, undefined, 'config-apply');
+        this.setTopicDurableLogSegmentRotation(
+          pattern,
+          {
+            maxEntriesPerSegment: a.maxEntriesPerSegment,
+            maxSegmentAgeMs: a.maxSegmentAgeMs,
+          },
+          'config-apply',
+        );
+        return;
+      }
       case 'compression': {
         const a = after as TopicCompressionConfig | undefined;
         if (a === undefined) {

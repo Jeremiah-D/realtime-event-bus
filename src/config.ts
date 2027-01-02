@@ -38,7 +38,9 @@
  *   per-topic durable-log publish-dedup journal override
  *   (`topicDurableLogPublishDedupMaxEntries`, EB-734), per-topic
  *   durable-log key-compaction switch override
- *   (`topicDurableLogKeyCompaction`, EB-736).
+ *   (`topicDurableLogKeyCompaction`, EB-736), per-topic
+ *   durable-log segment-rotation trigger override
+ *   (`topicDurableLogSegmentRotation`, EB-737).
  *   The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
@@ -154,6 +156,22 @@ export interface TopicPublishCircuitBreakerConfig {
   consecutiveShedPublishes: number;
   /** Milliseconds an open breaker waits before admitting a half-open probe (positive finite). */
   halfOpenProbeIntervalMs: number;
+}
+
+/**
+ * Per-topic durable-log segment-rotation triggers, as stored by
+ * `setTopicDurableLogSegmentRotation` (EB-615): the entry-count
+ * and/or segment-age triggers that close one concrete topic's live
+ * segment. Pure data — the triggers only, never the sealed-segment
+ * list or segment-chain state — so it round-trips in a snapshot
+ * (EB-737). At least one trigger is present; an absent trigger is
+ * not inherited from the bus-global triggers on apply.
+ */
+export interface TopicDurableLogSegmentRotationConfig {
+  /** Live-segment entry budget that seals the segment (positive integer). */
+  maxEntriesPerSegment?: number;
+  /** Live-segment age budget in milliseconds that seals it (positive finite). */
+  maxSegmentAgeMs?: number;
 }
 
 /**
@@ -302,9 +320,11 @@ export interface TopicRuleConfig {
    * publish-dedup journal dimension as
    * `topicDurableLogPublishDedupMaxEntries` (EB-734), and the
    * key-compaction switch dimension as
-   * `topicDurableLogKeyCompaction` (EB-736); the other
-   * per-topic durable-log dimensions (byte bound, rotation,
-   * readback, retained segments) are separate rule tables and
+   * `topicDurableLogKeyCompaction` (EB-736), and the
+   * segment-rotation trigger dimension as
+   * `topicDurableLogSegmentRotation` (EB-737); the other
+   * per-topic durable-log dimensions (byte bound, readback,
+   * retained segments) are separate rule tables and
    * are not snapshotted here.
    */
   topicDurableLogMaxAgeMs?: number;
@@ -380,10 +400,12 @@ export interface TopicRuleConfig {
    * a separate layer (restorable from its construction option)
    * and is not snapshotted here; the publish-dedup journal
    * dimension travels as `topicDurableLogPublishDedupMaxEntries` below
-   * (EB-734) and the key-compaction switch dimension as
-   * `topicDurableLogKeyCompaction` (EB-736), and the other
+   * (EB-734), the key-compaction switch dimension as
+   * `topicDurableLogKeyCompaction` (EB-736), and the
+   * segment-rotation trigger dimension as
+   * `topicDurableLogSegmentRotation` (EB-737), and the other
    * per-topic durable-log dimensions
-   * (byte bound, rotation, readback, retained segments) are
+   * (byte bound, readback, retained segments) are
    * separate rule tables and are not snapshotted here either.
    */
   topicDurableLogMaxEntries?: number;
@@ -407,9 +429,11 @@ export interface TopicRuleConfig {
    * bound itself is a separate layer (restorable from its
    * construction option) and is not snapshotted here; the
    * key-compaction switch dimension travels as
-   * `topicDurableLogKeyCompaction` below (EB-736), and the other
-   * per-topic durable-log dimensions (byte bound, rotation,
-   * readback, retained segments) are separate rule tables and
+   * `topicDurableLogKeyCompaction` below (EB-736) and the
+   * segment-rotation trigger dimension as
+   * `topicDurableLogSegmentRotation` (EB-737), and the other
+   * per-topic durable-log dimensions (byte bound, readback,
+   * retained segments) are separate rule tables and
    * are not snapshotted here either.
    */
   topicDurableLogPublishDedupMaxEntries?: number;
@@ -433,11 +457,43 @@ export interface TopicRuleConfig {
    * back (fail-closed) rather than silently dropping the pin.
    * The bus-wide switch itself is a separate layer (restorable
    * from its construction option) and is not snapshotted here;
-   * the other per-topic durable-log dimensions (byte bound,
-   * rotation, readback, retained segments) are separate rule
+   * the segment-rotation trigger dimension travels as
+   * `topicDurableLogSegmentRotation` below (EB-737), and the
+   * other per-topic durable-log dimensions (byte bound,
+   * readback, retained segments) are separate rule
    * tables and are not snapshotted here either.
    */
   topicDurableLogKeyCompaction?: boolean;
+  /**
+   * Per-topic durable-log segment-rotation trigger override
+   * (EB-737), as stored by `setTopicDurableLogSegmentRotation`:
+   * this concrete topic's own segment-sealing triggers (a hot
+   * topic cutting small segments while a cold one keeps large
+   * ones). Pure data (at least one of a positive-integer entry
+   * budget and a positive-finite age budget), so it round-trips
+   * exactly; the sealed-segment list, segment-chain state, and
+   * the in-flight segment's counted entries are log state, not
+   * configuration, and never travel, and applying new triggers
+   * does not recount or immediately rotate the live segment
+   * (setter semantics). Absent means no override — the topic
+   * follows the live global triggers; a trigger absent from a
+   * present override is a real absence and must not be inherited
+   * from the target bus's global triggers on apply (the setter
+   * is patch-merge, so apply installs exactly — see the apply
+   * case). Applying an override (or clearing one) requires the
+   * target bus to have a durable log — without one the setter
+   * throws and the apply rolls back (fail-closed) rather than
+   * silently dropping the pin. On a target bus with no global
+   * rotation yet, installing the override enables rotation with
+   * those triggers as the new global triggers (the setter's
+   * EB-566 enable semantics, pinned by tests). The bus-wide
+   * triggers themselves are a separate layer (restorable from
+   * their construction option) and are not snapshotted here;
+   * the other per-topic durable-log dimensions (byte bound,
+   * readback, retained segments) are separate rule tables and
+   * are not snapshotted here either.
+   */
+  topicDurableLogSegmentRotation?: TopicDurableLogSegmentRotationConfig;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -1094,6 +1150,47 @@ function assertTopicRule(rule: unknown, where: string): void {
       );
     }
   }
+  if (r.topicDurableLogSegmentRotation !== undefined) {
+    // Mirrors `resolveSegmentRotationOptions` (the setter's gate):
+    // an object holding at least one trigger, the entry budget a
+    // positive integer, the age budget a positive finite number.
+    // The durable-log precondition is the setter's, enforced at
+    // apply time (fail-closed rollback).
+    if (!isRecord(r.topicDurableLogSegmentRotation)) {
+      throw new TypeError(
+        `invalid bus config snapshot: ${where}.topicDurableLogSegmentRotation must be an object`,
+      );
+    }
+    const rotation = r.topicDurableLogSegmentRotation as Record<string, unknown>;
+    if (
+      rotation.maxEntriesPerSegment === undefined &&
+      rotation.maxSegmentAgeMs === undefined
+    ) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.topicDurableLogSegmentRotation needs at least one of maxEntriesPerSegment / maxSegmentAgeMs`,
+      );
+    }
+    if (
+      rotation.maxEntriesPerSegment !== undefined &&
+      (!Number.isInteger(rotation.maxEntriesPerSegment) ||
+        (rotation.maxEntriesPerSegment as number) < 1)
+    ) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.topicDurableLogSegmentRotation.maxEntriesPerSegment must be a positive integer`,
+      );
+    }
+    if (rotation.maxSegmentAgeMs !== undefined) {
+      assertFiniteNumber(
+        rotation.maxSegmentAgeMs,
+        `${where}.topicDurableLogSegmentRotation.maxSegmentAgeMs`,
+      );
+      if ((rotation.maxSegmentAgeMs as number) <= 0) {
+        throw new RangeError(
+          `invalid bus config snapshot: ${where}.topicDurableLogSegmentRotation.maxSegmentAgeMs must be a positive finite number`,
+        );
+      }
+    }
+  }
   if (r.retainedTtlMs !== undefined) {
     assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
     if ((r.retainedTtlMs as number) < 0) {
@@ -1184,6 +1281,7 @@ export function diffConfigSnapshots(
     'topicDurableLogMaxEntries',
     'topicDurableLogPublishDedupMaxEntries',
     'topicDurableLogKeyCompaction',
+    'topicDurableLogSegmentRotation',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;
