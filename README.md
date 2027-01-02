@@ -7148,6 +7148,19 @@ durable log or without segment offload fails closed and rolls
 back rather than silently dropping the pin, applying tighter
 bounds prunes that topic's cache at once, and the bus-wide
 bounds themselves are not snapshotted — and the per-topic
+durable-log S3 offload local-retain segment-count override
+`topicDurableLogRetainLocalSegments` — the
+`setTopicDurableLogRetainLocalSegments` count of newest archived
+segments staying local after upload for one concrete topic,
+EB-740, the count only, never the uploaded-segment list or
+manifest state; `null` encodes the `Infinity` full-retention pin
+(JSON has no `Infinity`) and a `0` count round-trips as a real
+keep-nothing-local pin, both distinct from absence (following the
+global count), applying it to a bus without a durable log or
+without segment offload fails closed and rolls back rather than
+silently dropping the pin, applying a tighter count trims that
+topic's local segments at once, and the bus-wide count itself is
+not snapshotted — and the per-topic
 publish circuit breaker rule
 `publishCircuitBreaker` — the `setPublishCircuitBreaker`
 `{ consecutiveShedPublishes, halfOpenProbeIntervalMs }` thresholds with

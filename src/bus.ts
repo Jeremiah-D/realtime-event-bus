@@ -88364,6 +88364,7 @@ export class EventBus {
       this.topicDurableLogKeyCompactions,
       this.topicDurableLogSegmentRotations,
       this.topicDurableLogReadbackCaches,
+      this.topicDurableLogRetainLocalSegments,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -88603,6 +88604,23 @@ export class EventBus {
         rule.topicDurableLogReadbackCache = {
           ...topicDurableLogReadbackCache,
         };
+      }
+      // Direct map read: the snapshot carries the local-retain
+      // segment count as registered for this concrete topic,
+      // pinned against the bus-global count (which is not
+      // snapshotted). `Infinity` (full retention) is written as
+      // `null` — JSON has no `Infinity` — and `0` (keep nothing
+      // local) is written out as-is; the `!== undefined` test
+      // keeps both distinct from absence (follow the global
+      // count). The uploaded-segment list and manifest state
+      // are log state and never exported.
+      const topicDurableLogRetainLocalSegments =
+        this.topicDurableLogRetainLocalSegments.get(pattern);
+      if (topicDurableLogRetainLocalSegments !== undefined) {
+        rule.topicDurableLogRetainLocalSegments =
+          topicDurableLogRetainLocalSegments === Infinity
+            ? null
+            : topicDurableLogRetainLocalSegments;
       }
       topicRules[pattern] = rule;
     }
@@ -89183,6 +89201,25 @@ export class EventBus {
             readbackCacheMaxSegments: a.readbackCacheMaxSegments,
             readbackCacheMaxBytes: a.readbackCacheMaxBytes,
           },
+          'config-apply',
+        );
+        return;
+      }
+      case 'topicDurableLogRetainLocalSegments': {
+        // One setter for install and clear (`undefined` unpins
+        // the topic back onto the live global count). `null`
+        // decodes back to the `Infinity` full-retention pin and
+        // `0` installs as a real keep-nothing-local pin, not a
+        // removal. The setter throws without a durable log or
+        // without segment offload installed, so restoring onto
+        // a bus that cannot honour the pin fails the apply and
+        // rolls back — never a silent skip. Applying a tighter
+        // count trims that topic's local segments at once
+        // (setter semantics, EB-613).
+        const a = after as number | null | undefined;
+        this.setTopicDurableLogRetainLocalSegments(
+          pattern,
+          a === null ? Infinity : a,
           'config-apply',
         );
         return;

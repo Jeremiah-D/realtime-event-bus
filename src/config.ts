@@ -42,7 +42,9 @@
  *   durable-log segment-rotation trigger override
  *   (`topicDurableLogSegmentRotation`, EB-737), per-topic
  *   durable-log S3 readback-cache bounds override
- *   (`topicDurableLogReadbackCache`, EB-739).
+ *   (`topicDurableLogReadbackCache`, EB-739), per-topic
+ *   durable-log S3 offload local-retain segment-count override
+ *   (`topicDurableLogRetainLocalSegments`, EB-740).
  *   The bus-level
  *   default byte caps are a separate layer and are not snapshotted.
  *
@@ -345,10 +347,11 @@ export interface TopicRuleConfig {
    * segment-rotation trigger dimension as
    * `topicDurableLogSegmentRotation` (EB-737), and the
    * readback-cache bounds dimension as
-   * `topicDurableLogReadbackCache` (EB-739); the other
-   * per-topic durable-log dimensions (byte bound, retained
-   * segments) are separate rule tables and are not
-   * snapshotted here.
+   * `topicDurableLogReadbackCache` (EB-739), and the
+   * local-retain segment-count dimension as
+   * `topicDurableLogRetainLocalSegments` (EB-740); the other
+   * per-topic durable-log dimension (byte bound) is a
+   * separate rule table and is not snapshotted here.
    */
   topicDurableLogMaxAgeMs?: number;
   /**
@@ -428,10 +431,11 @@ export interface TopicRuleConfig {
    * segment-rotation trigger dimension as
    * `topicDurableLogSegmentRotation` (EB-737), and the
    * readback-cache bounds dimension as
-   * `topicDurableLogReadbackCache` (EB-739), and the other
-   * per-topic durable-log dimensions (byte bound, retained
-   * segments) are separate rule tables and are not
-   * snapshotted here either.
+   * `topicDurableLogReadbackCache` (EB-739), and the
+   * local-retain segment-count dimension as
+   * `topicDurableLogRetainLocalSegments` (EB-740), and the
+   * other per-topic durable-log dimension (byte bound) is a
+   * separate rule table and is not snapshotted here either.
    */
   topicDurableLogMaxEntries?: number;
   /**
@@ -458,10 +462,11 @@ export interface TopicRuleConfig {
    * segment-rotation trigger dimension as
    * `topicDurableLogSegmentRotation` (EB-737), and the
    * readback-cache bounds dimension as
-   * `topicDurableLogReadbackCache` (EB-739), and the other
-   * per-topic durable-log dimensions (byte bound, retained
-   * segments) are separate rule tables and are not
-   * snapshotted here either.
+   * `topicDurableLogReadbackCache` (EB-739), and the
+   * local-retain segment-count dimension as
+   * `topicDurableLogRetainLocalSegments` (EB-740), and the
+   * other per-topic durable-log dimension (byte bound) is a
+   * separate rule table and is not snapshotted here either.
    */
   topicDurableLogPublishDedupMaxEntries?: number;
   /**
@@ -487,10 +492,11 @@ export interface TopicRuleConfig {
    * the segment-rotation trigger dimension travels as
    * `topicDurableLogSegmentRotation` below (EB-737) and the
    * readback-cache bounds dimension as
-   * `topicDurableLogReadbackCache` (EB-739), and the other
-   * per-topic durable-log dimensions (byte bound, retained
-   * segments) are separate rule tables and are not
-   * snapshotted here either.
+   * `topicDurableLogReadbackCache` (EB-739), and the
+   * local-retain segment-count dimension as
+   * `topicDurableLogRetainLocalSegments` (EB-740), and the
+   * other per-topic durable-log dimension (byte bound) is a
+   * separate rule table and is not snapshotted here either.
    */
   topicDurableLogKeyCompaction?: boolean;
   /**
@@ -519,10 +525,11 @@ export interface TopicRuleConfig {
    * triggers themselves are a separate layer (restorable from
    * their construction option) and are not snapshotted here;
    * the readback-cache bounds dimension travels as
-   * `topicDurableLogReadbackCache` below (EB-739), and the
-   * other per-topic durable-log dimensions (byte bound,
-   * retained segments) are separate rule tables and are not
-   * snapshotted here either.
+   * `topicDurableLogReadbackCache` below (EB-739) and the
+   * local-retain segment-count dimension as
+   * `topicDurableLogRetainLocalSegments` (EB-740), and the
+   * other per-topic durable-log dimension (byte bound) is a
+   * separate rule table and is not snapshotted here either.
    */
   topicDurableLogSegmentRotation?: TopicDurableLogSegmentRotationConfig;
   /**
@@ -546,13 +553,44 @@ export interface TopicRuleConfig {
    * (fail-closed) rather than silently dropping the pin. The
    * bus-wide bounds themselves are a separate layer
    * (restorable from their construction option) and are not
-   * snapshotted here; the other per-topic durable-log
-   * dimensions (byte bound, retained segments, and the
+   * snapshotted here; the local-retain segment-count
+   * dimension travels as
+   * `topicDurableLogRetainLocalSegments` below (EB-740), and
+   * the other per-topic durable-log dimensions (byte bound
+   * and the segment-offload channel override, which carries
+   * an S3 client function) are separate rule tables and are
+   * not snapshotted here either.
+   */
+  topicDurableLogReadbackCache?: TopicDurableLogReadbackCacheConfig;
+  /**
+   * Per-topic durable-log S3 offload local-retain segment-count
+   * override (EB-740), as stored by
+   * `setTopicDurableLogRetainLocalSegments`: how many newest
+   * archived segments of this concrete topic stay local after
+   * upload (a compliance topic keeping every local copy while a
+   * cold one keeps none and reads back remotely). Pure data, so
+   * it round-trips exactly; the uploaded-segment list and
+   * manifest state are log state, not configuration, and never
+   * travel, and applying a tighter count trims that topic's
+   * local segments at once (setter semantics). Three states are
+   * distinct: absent means no override — the topic follows the
+   * live global count; `0` is a real override (keep nothing
+   * local); and `null` encodes the `Infinity` full-retention
+   * pin, since JSON has no `Infinity` (the same encoding the
+   * audit detail uses) — hence the `!== undefined` tests in
+   * export/apply so `0` and `null` never collapse into absence.
+   * Applying an override (or clearing one) requires the target
+   * bus to have a durable log with segment offload installed —
+   * without either the setter throws and the apply rolls back
+   * (fail-closed) rather than silently dropping the pin. The
+   * bus-wide count itself is a separate layer (restorable from
+   * its construction option) and is not snapshotted here; the
+   * other per-topic durable-log dimensions (byte bound and the
    * segment-offload channel override, which carries an S3
    * client function) are separate rule tables and are not
    * snapshotted here either.
    */
-  topicDurableLogReadbackCache?: TopicDurableLogReadbackCacheConfig;
+  topicDurableLogRetainLocalSegments?: number | null;
 }
 
 /** Namespace registration, as stored by `createNamespace`. */
@@ -1282,6 +1320,24 @@ function assertTopicRule(rule: unknown, where: string): void {
       );
     }
   }
+  if (r.topicDurableLogRetainLocalSegments !== undefined) {
+    // Mirrors `assertValidRetainLocalSegments` (the setter's
+    // gate), with `null` encoding the `Infinity` full-retention
+    // pin (JSON has no `Infinity`): null or a non-negative
+    // integer (0 keeps nothing local and is legal); negative,
+    // fractional, NaN, string, and raw `Infinity` values are
+    // rejected. The durable-log/offload preconditions are the
+    // setter's, enforced at apply time (fail-closed rollback).
+    if (
+      r.topicDurableLogRetainLocalSegments !== null &&
+      (!Number.isInteger(r.topicDurableLogRetainLocalSegments) ||
+        (r.topicDurableLogRetainLocalSegments as number) < 0)
+    ) {
+      throw new RangeError(
+        `invalid bus config snapshot: ${where}.topicDurableLogRetainLocalSegments must be null or a non-negative integer`,
+      );
+    }
+  }
   if (r.retainedTtlMs !== undefined) {
     assertFiniteNumber(r.retainedTtlMs, `${where}.retainedTtlMs`);
     if ((r.retainedTtlMs as number) < 0) {
@@ -1374,6 +1430,7 @@ export function diffConfigSnapshots(
     'topicDurableLogKeyCompaction',
     'topicDurableLogSegmentRotation',
     'topicDurableLogReadbackCache',
+    'topicDurableLogRetainLocalSegments',
   ];
   for (const pattern of [...patterns].sort()) {
     const b = before.topicRules[pattern] as TopicRuleConfig | undefined;
