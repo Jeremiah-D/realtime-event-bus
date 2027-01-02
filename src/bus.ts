@@ -221,6 +221,7 @@ import {
   type NamespaceQuotaConfig,
   type TopicAdmissionDlqConfig,
   type TopicCompressionConfig,
+  type TopicDurableLogReadbackCacheConfig,
   type TopicDurableLogSegmentRotationConfig,
   type TopicLookbackConfig,
   type TopicPayloadHistogramConfig,
@@ -648,6 +649,7 @@ export type {
   TopicAdmissionDlqConfig,
   TopicAliasConfig,
   TopicCompressionConfig,
+  TopicDurableLogReadbackCacheConfig,
   TopicDurableLogSegmentRotationConfig,
   TopicLookbackConfig,
   TopicPayloadHistogramConfig,
@@ -88361,6 +88363,7 @@ export class EventBus {
       this.topicDurableLogPublishDedupMaxEntries,
       this.topicDurableLogKeyCompactions,
       this.topicDurableLogSegmentRotations,
+      this.topicDurableLogReadbackCaches,
     ]) {
       for (const key of table.keys()) patterns.add(key);
     }
@@ -88583,6 +88586,22 @@ export class EventBus {
       if (topicDurableLogSegmentRotation !== undefined) {
         rule.topicDurableLogSegmentRotation = {
           ...topicDurableLogSegmentRotation,
+        };
+      }
+      // Direct map read: the snapshot carries the readback-cache
+      // bounds as registered for this concrete topic, pinned
+      // against the bus-global bounds (which are not
+      // snapshotted), as the merged full pair the setter stored
+      // — a `0` bound (cache disabled for that topic) is
+      // written out, never omitted. A copy, so mutating the
+      // exported bounds cannot rewrite the live override. The
+      // cached-segment list and LRU state are cache state and
+      // never exported.
+      const topicDurableLogReadbackCache =
+        this.topicDurableLogReadbackCaches.get(pattern);
+      if (topicDurableLogReadbackCache !== undefined) {
+        rule.topicDurableLogReadbackCache = {
+          ...topicDurableLogReadbackCache,
         };
       }
       topicRules[pattern] = rule;
@@ -89134,6 +89153,35 @@ export class EventBus {
           {
             maxEntriesPerSegment: a.maxEntriesPerSegment,
             maxSegmentAgeMs: a.maxSegmentAgeMs,
+          },
+          'config-apply',
+        );
+        return;
+      }
+      case 'topicDurableLogReadbackCache': {
+        // One setter for install and clear (`undefined` unpins
+        // the topic back onto the live global bounds). The
+        // setter is patch-merge, but the snapshot carries both
+        // bounds (validation rejects a partial pair), so passing
+        // both keys explicitly installs exactly — neither bound
+        // is inherited from the target bus's global bounds or a
+        // live override, and a `0` bound installs as a real
+        // cache-disabled pin, not a removal. The setter throws
+        // without a durable log or without segment offload
+        // installed, so restoring onto a bus that cannot honour
+        // the pin fails the apply and rolls back — never a
+        // silent skip. Applying tighter bounds prunes that
+        // topic's cache at once (setter semantics, EB-617).
+        const a = after as TopicDurableLogReadbackCacheConfig | undefined;
+        if (a === undefined) {
+          this.setTopicDurableLogReadbackCache(pattern, undefined, 'config-apply');
+          return;
+        }
+        this.setTopicDurableLogReadbackCache(
+          pattern,
+          {
+            readbackCacheMaxSegments: a.readbackCacheMaxSegments,
+            readbackCacheMaxBytes: a.readbackCacheMaxBytes,
           },
           'config-apply',
         );

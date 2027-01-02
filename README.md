@@ -7135,7 +7135,19 @@ silently dropping the pin, on a bus with no global rotation yet
 the install enables rotation with those triggers as the new
 global triggers, applying does not recount or immediately rotate
 the in-flight segment, and the bus-wide triggers themselves are
-not snapshotted — and the per-topic
+not snapshotted — and the per-topic durable-log S3
+readback-cache bounds override `topicDurableLogReadbackCache` —
+the `setTopicDurableLogReadbackCache`
+`{ readbackCacheMaxSegments, readbackCacheMaxBytes }` bounds
+(both always present, the merged full pair) for one concrete
+topic's remotely-pulled segment cache, EB-739, the bounds only,
+never the cached-segment list or LRU state; a `0` bound
+round-trips as a real cache-disabled pin distinct from absence
+(following the global bounds), applying it to a bus without a
+durable log or without segment offload fails closed and rolls
+back rather than silently dropping the pin, applying tighter
+bounds prunes that topic's cache at once, and the bus-wide
+bounds themselves are not snapshotted — and the per-topic
 publish circuit breaker rule
 `publishCircuitBreaker` — the `setPublishCircuitBreaker`
 `{ consecutiveShedPublishes, halfOpenProbeIntervalMs }` thresholds with
