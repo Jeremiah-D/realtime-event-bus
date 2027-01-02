@@ -264,7 +264,7 @@ test('more than five over-SLO subscribers list five and count the rest; still on
 test('the check sits after topic-subscriber-limit-saturation, before ack-timeouts (EB-718), in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 82);
+  assert.equal(names.length, 83);
   assert.equal(
     names.indexOf('ack-latency-slo'),
     names.indexOf('topic-subscriber-limit-saturation') + 1,

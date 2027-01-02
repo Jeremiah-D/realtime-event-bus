@@ -83301,6 +83301,19 @@ export class EventBus {
           .map((j) => ({ joinId: j.joinId, emitErrors: j.emitErrors }));
         return { total: rows.reduce((sum, r) => sum + r.emitErrors, 0), rows };
       })(),
+      // EB-738: cumulative CAS conditional-publish
+      // compare failures, filtered from the per-topic
+      // stats rows — topic/count only, never keys or
+      // payloads; zero passes and the warning is
+      // cumulative and non-decreasing (it does not
+      // fall back when writers resynchronise). The
+      // total is the bus-wide BusStats.casMismatches.
+      casMismatches: (() => {
+        const rows = stats.topics
+          .filter((t) => t.casMismatches > 0)
+          .map((t) => ({ topic: t.topic, casMismatches: t.casMismatches }));
+        return { total: stats.casMismatches, rows };
+      })(),
       otlpExport: {
         spans:
           stats.otlp === undefined

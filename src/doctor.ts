@@ -1553,6 +1553,35 @@ export interface DoctorInput {
       emitErrors: number;
     }>;
   };
+  /**
+   * Cumulative CAS conditional-publish compare failures
+   * (EB-738), assembled from `getStats()`: one row per
+   * topic whose `publishCompareAndSet` writes have been
+   * rejected for a stale expected version/value
+   * (`casMismatches > 0`), plus the bus-wide `total`
+   * (`BusStats.casMismatches`). A mismatch rejects the
+   * whole publish — no seq consumed, nothing written to
+   * the durable log, nothing delivered — so a non-zero
+   * count proves some writer is writing from an
+   * out-of-date view of the stored row (optimistic-
+   * concurrency contention or a desynchronised state
+   * writer). Distinct from `dedup-dropped` /
+   * `idempotentHits`, where a duplicate is suppressed
+   * but the first copy was already delivered: here the
+   * conditional write itself was refused and never
+   * landed. Cumulative and non-decreasing — the count
+   * does not fall back when writers resynchronise.
+   * `total > 0` warns, never fails; empty/all-zero
+   * passes; absent means only an old snapshot. Carries
+   * topic and count per row — never keys or payloads.
+   */
+  casMismatches?: {
+    total: number;
+    rows: Array<{
+      topic: string;
+      casMismatches: number;
+    }>;
+  };
 }
 
 /** Tuning for `diagnoseBusHealth` / `exportBusHealth()`. */
@@ -5881,6 +5910,64 @@ function checkStreamJoinEmitErrors(input: DoctorInput): HealthCheck {
   };
 }
 
+function checkCasMismatches(input: DoctorInput): HealthCheck {
+  // EB-738: publishCompareAndSet compare failures are
+  // counted per topic (TopicStats.casMismatches, summed
+  // into BusStats.casMismatches), but the doctor never
+  // graded them and assemble never wired them, so a
+  // writer repeatedly CAS-failing on a stale expected
+  // version (optimistic-concurrency contention or a
+  // desynchronised state writer) left exportBusHealth()
+  // reporting healthy. Each mismatch rejects the whole
+  // publish: no seq consumed, nothing in the durable
+  // log, nothing delivered. Distinct from
+  // dedup-dropped / idempotentHits, where a duplicate
+  // is suppressed but the first copy was already
+  // delivered — here the conditional write itself was
+  // refused and never landed on the bus. Cumulative
+  // and non-decreasing: any total above zero warns,
+  // never fails, and does not fall back when writers
+  // resynchronise. Empty/all-zero passes; absent
+  // passes (old snapshot). Detail lists at most five
+  // rows plus an overflow count. Read-only: the
+  // compare/reject semantics and the counting point
+  // are unchanged, and idempotentHits /
+  // duplicateMessages are not graded here.
+  const summary = input.casMismatches;
+  if (summary === undefined) {
+    return {
+      name: 'cas-mismatches',
+      status: 'pass',
+      detail:
+        'no CAS mismatches: no cas-mismatches summary in this snapshot (the snapshot predates EB-738)',
+      suggestion: 'none',
+    };
+  }
+  const mismatched = summary.rows.filter((r) => r.casMismatches > 0);
+  if (summary.total === 0 || mismatched.length === 0) {
+    return {
+      name: 'cas-mismatches',
+      status: 'pass',
+      detail:
+        'no CAS mismatches: 0 conditional publish(es) rejected for a stale expected version/value across the topic(s) in this snapshot',
+      suggestion: 'none',
+    };
+  }
+  const listed = mismatched
+    .slice(0, 5)
+    .map((r) => `${r.topic}: ${r.casMismatches} CAS mismatch(es)`)
+    .join('; ');
+  const overflow =
+    mismatched.length > 5 ? `; and ${mismatched.length - 5} more topic(s) with CAS mismatches` : '';
+  return {
+    name: 'cas-mismatches',
+    status: 'warn',
+    detail: `${summary.total} CAS mismatch(es) across ${mismatched.length} topic(s): ${listed}${overflow}; each mismatch means a publishCompareAndSet conditional write was rejected because the writer's expected version/value no longer matched the stored row, so that publish never landed on the bus (no seq consumed, nothing delivered) — distinct from dedup-dropped/idempotentHits, where a duplicate is suppressed but the first copy was already delivered; the count is cumulative and does not fall back when writers resynchronise`,
+    suggestion:
+      'check for stale writers holding an old expected version: re-read the current row/version (compare expectedVersion against actualVersion on the cas-mismatch rejection) before retrying the conditional write; confirm via getStats().casMismatches that the count stops growing — the existing cumulative count does not fall back',
+  };
+}
+
 /**
  * Folds one read-only `DoctorInput` snapshot into a graded health
  * report. Pure: no bus state is read or written here — the caller
@@ -5975,6 +6062,7 @@ export function diagnoseBusHealth(input: DoctorInput, options?: DoctorOptions): 
     checkCepKeyErrors(input),
     checkCepEmitErrors(input),
     checkStreamJoinEmitErrors(input),
+    checkCasMismatches(input),
   ];
   const status: HealthStatus = checks.some((c) => c.status === 'fail')
     ? 'critical'

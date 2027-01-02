@@ -314,7 +314,7 @@ test('a real bus pairing emits cleanly: emitErrors stays zero and health is not 
 test('the check sits last, after cep-emit-errors, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 82);
+  assert.equal(names.length, 83);
   assert.equal(names.indexOf('stream-join-emit-errors'), names.indexOf('cep-emit-errors') + 1);
-  assert.equal(names[names.length - 1], 'stream-join-emit-errors');
+  assert.equal(names[names.length - 1], 'cas-mismatches');
 });

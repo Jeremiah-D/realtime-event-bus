@@ -306,7 +306,7 @@ test('a real bus match emits cleanly: emitErrors stays zero and health is not de
 test('the check sits after cep-key-errors, before stream-join-emit-errors, in the fixed order', () => {
   const report = diagnoseBusHealth(baseInput());
   const names = report.checks.map((c) => c.name);
-  assert.equal(names.length, 82);
+  assert.equal(names.length, 83);
   assert.equal(names.indexOf('cep-emit-errors'), names.indexOf('cep-key-errors') + 1);
-  assert.equal(names[names.length - 1], 'stream-join-emit-errors');
+  assert.equal(names[names.length - 1], 'cas-mismatches');
 });

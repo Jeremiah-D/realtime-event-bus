@@ -9335,6 +9335,31 @@ Checks, in order:
   the derived message to `outputTopic` is being
   rejected, confirming via `getStats().joins` that
   `emitErrors` stops growing.
+- `cas-mismatches` — topics whose cumulative
+  `publishCompareAndSet` conditional writes have
+  been rejected for a stale expected version/value
+  warn while the bus-wide `getStats().casMismatches`
+  total is above zero (assembled from the per-topic
+  stats rows, topic and count only — never keys or
+  payloads): each mismatch refuses the whole
+  publish, so no seq is consumed and nothing is
+  delivered, which proves some writer is writing
+  from an out-of-date view of the stored row.
+  Distinct from `dedup-dropped` / `idempotentHits`,
+  where a duplicate is suppressed but the first
+  copy was already delivered — here the conditional
+  write itself never landed. The count is
+  cumulative and does not fall back when writers
+  resynchronise; never a failure, and
+  empty/all-zero rows pass while an absent field
+  (old snapshot) passes. The detail lists at most
+  five topics plus an overflow count, and the
+  suggestion points at checking for stale writers
+  and re-reading the current version
+  (`expectedVersion` against `actualVersion`)
+  before retrying, confirming via
+  `getStats().casMismatches` that the count stops
+  growing.
 
 Tuning: `bus.exportBusHealth({ slowSubscriberP99Ms, lagWatermarkDefaultMs, outboxLagWarnMs })`
 overrides the three doctor-owned defaults; every other threshold is
